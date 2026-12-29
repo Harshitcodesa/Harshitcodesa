@@ -1,0 +1,1207 @@
+The targeted pre-DDL architecture correction pass is complete (documentation only).
+
+Documents Updated (Preserving Baseline Design Untouched)
+PHASE1_ARCHITECTURE_REVIEW.md — added Sections 2.5 (recalculated), 2.6–2.11, Table Count Delta Summary (23 proposed lean v1 tables), expanded Phase 2 verification tests, and FINAL PRE-DDL SIGN-OFF (Section 12).
+OPEN_DATABASE_DECISIONS.md — aligned all affected decisions (D-03, D-06, D-07, D-08, D-10, D-14, D-22–D-29, D-31), removed premature approval wording (all Part A items are Proposed (Awaiting Sign-Off)), and added matching FINAL PRE-DDL SIGN-OFF.
+NEW_BACKEND_DATABASE_DESIGN.md remains untouched (54,130 bytes) until you sign off on the final deltas.
+Summary of All 8 Mandatory Corrections
+D-25 Numeric overflow (Sec. 2.5): Confirmed independent Zod bounds (999,999.999 × 99,999,999.9999) produced 99,999,999,899,900.0000001 (~10^14, exceeding DECIMAL(14,2), and 1.28 × 10^14 with 28% GST exceeding DECIMAL(16,2)). Verified DECIMAL(14,2) scaled paise fits Number.MAX_SAFE_INTEGER (9.007 × 10^15), whereas DECIMAL(16,2)/(18,2) do not. Added mandatory decimal.js combined limits (line_gross, line_total, subtotal, discount_amount, taxable_amount, tax_amount, grand_total, amount_paid all ≤ ₹999,999,999.99, max 200 lines, cumulative overflow 409), plus boundary tests in Step 2.5.
+D-10 / D-22 Payment allocation & conservation (Sec. 2.6): Established that unallocated account payments (order_id = NULL) never alter any order's amount_paid or payment_status. Defined exact cancellation/partial-return conservation math (balance_offset = min(bal, reversed_value), excess_refund_due = reversed_value - balance_offset), compared Option 1 (recommended: refund obligation via return_refund_settlements, no wallet) vs Option 2 (customer_credits wallet, +1 table), disclosed Scenario G's account-offset behavior, and added 5 independently recalculated examples (Scenarios A, B 3-batch residual rounding, C, D, G).
+D-24 Single-transaction idempotency (Sec. 2.7): Selected one single PostgreSQL transaction containing INSERT ... ON CONFLICT DO NOTHING RETURNING id (IN_PROGRESS), business writes, and UPDATE ... SET state = 'COMPLETED'. Documented blocking wait/replay on concurrent duplicates, 409 payload hash mismatch, automatic rollback on crash/failure (no stale-lock reaper needed for pure DB TXs), and permanent post-72h entity UNIQUE fallback (409).
+D-27 Append-only ledgers vs refund lifecycle (Sec. 2.8): Separated 5 strictly immutable tables (stock_movements, order_returns without mutable refund_status/refund_method, order_return_items, customer_payments, supplier_payments — all ON DELETE RESTRICT + BEFORE UPDATE OR DELETE trigger + reverses_payment_id self-FK + PAYMENT_REVERSAL/REFUND_REVERSAL) from the new mutable workflow table return_refund_settlements (+1 table, no immutability trigger).
+D-23 Archived product restoration (Sec. 2.9): Kept (shop_id, sku) and non-empty (shop_id, barcode) globally unique with mandatory Phase 2 restoration: shop-scoped 409 CONFLICT_ARCHIVED_PRODUCT vs CONFLICT_ACTIVE_PRODUCT, GET /api/products?includeArchived=true, and POST /api/products/:id/restore inside TX (checks is_active = false, units.is_active = true, preserves stock_quantity and unit_code unchanged).
+GST / UTGST (Sec. 2.10A): Confirmed the 5 UTs without legislatures (04, 26, 31, 35, 38) levy CGST + UTGST (not SGST) and that code equality alone fails for SEZ/export/RCM regimes. Proposed adding utgst_rate (DECIMAL(6,3)), utgst_amount (DECIMAL(14,2)), and orders.tax_regime across orders, order_items, order_returns, order_return_items, optional supplier_purchases ITC columns, and /api/reports (G-03 flagged for CA verification).
+D-31 State-code master (Sec. 2.10B): Proposed gst_state_codes (+1 table) separating 36 active codes (28 states + 3 UTs w/ legislature 01,07,34 + 5 UTs w/o legislature 04,26,31,35,38), 2 retired historical codes (25 pre-2020 Daman & Diu, 28 pre-2014 undivided AP — migration read-only), and special codes (97 Other Territory; 99 flagged context-dependent because NIC e-Way Bill labels it OTHER COUNTRY while GSTIN/OIDAR guides label it CENTRE JURISDICTION; also flagged 96 for CA verification against official GSTN/NIC masters).
+RBAC & security (Sec. 2.11, Sec. 11): Added complete endpoint-by-endpoint permission matrix for OWNER, MANAGER, CASHIER (redacting purchase_price/cost), INVENTORY_CLERK, INVITED, and INACTIVE; preserved mandatory withShopContext repos (ESLint-enforced) and cross-tenant integration tests; elevated PostgreSQL RLS (app_runtime NOBYPASSRLS + FORCE RLS + per-TX set_config(..., true)) to a mandatory production-cutover gate.
+
+Proposed Lean v1 Fresh-DDL Total (awaiting sign-off): 23 tables (24 − 3 [RBAC] + 1 [gst_state_codes] + 1 [return_refund_settlements]; 24 if customer_credits added; 26 if tenant-aware DB RBAC chosen).
+
+Remaining Blockers Before Coding / Cutover
+Pre-DDL sign-off (blocks Phase 2 Prisma DDL): Formal owner approval/override of Part A decisions (D-02–D-08, D-10, D-12, D-13, D-15, D-17–D-31 + D-14 schema prep), Part C deferrals (D-11, D-16), and updating NEW_BACKEND_DATABASE_DESIGN.md (or a v2 addendum) with the 11 DDL corrections in Section 12.2.
+Pre-production milestones (do NOT block fresh Phase 2 coding): Mandatory RLS cutover gate (D-06), CA verification (G-01–G-10, especially G-03 UTGST/state codes/96/97/99 and G-10 refund-offset/ITC policy).
+Migration-only blockers (Phase 4 ETL only): D-01 (pg_dump + health SQL), D-09 (auth.users export vs password reset), D-14 remediation execution.
+Final Verification Confirmed
+Zero application source edits; /home/antigravity/dukaanos clean on master at commit 8c796bd (git status --short empty).
+Zero .prisma schemas, migrations, database tables, backend code, environment edits, or deployments created/touched.
+NEW_BACKEND_DATABASE_DESIGN.md untouched (54,130 bytes).
+Both updated docs verified: 0 secret hits, 0 stale phrases (21 tables, Approved Now, Approved v1 Architecture), 0 broken internal/cross-file anchors, 0 broken file links (126 checked), balanced code fences, all 26 table names (24 baseline + 2 new) and D-01–D-31 present, all 36 active + 2 retired codes (01–38) contiguous, and all numerical examples independently verified via Python Decimal script.
+Recommendation
+
+Architecturally ready for Phase 2 — hold coding until FINAL PRE-DDL SIGN-OFF is completed. Once you confirm (or adjust) the Part A defaults in OPEN_DATABASE_DECISIONS.md and confirm the workspace target for the new backend, the 11 DDL corrections can be folded into the frozen design and Phase 2 Step 2.1 can begin cleanly against a fresh PostgreSQL 16+ database.
+
+DukaanOS — Phase 1 Database Architecture Review
+
+Status: REVIEW ONLY (Targeted Pre-DDL Correction Pass Applied) — No application source code, Prisma schemas, migrations, database tables, environment variables, or deployments have been modified.
+Reviewed Documents:
+
+NEW_BACKEND_DATABASE_DESIGN.md (untouched; artifact under review until final sign-off)
+OPEN_DATABASE_DECISIONS.md (revised alongside this review)
+
+Baseline Reference: Local Git commit 8c796bd on branch master in dukaanos (verified clean, untouched).
+Prior Audits Referenced: DUKAANOS_BACKEND_AUDIT.md, DUKAANOS_SCHEMA_VERIFICATION.md, docs/EXISTING_ARCHITECTURE.md, docs/ROLLBACK_GUIDE.md.
+
+Evidence Legend
+Tag	Meaning
+[VERIFIED]	Confirmed directly from the existing source code at commit 8c796bd, official documentation retrieved during review, or the reviewed Phase 1 Markdown documents.
+[PROPOSED]	Recommended architectural design correction or Phase 2 implementation step (awaiting sign-off — not yet approved).
+[ASSUMPTION]	Inferred from code/queries or standard PostgreSQL/accounting behavior; not verified against live production DB or legal counsel.
+[UNKNOWN]	Cannot be confirmed without production database inspection (pg_dump / health SQL) or external stakeholder/CA confirmation.
+Table of Contents
+Executive Summary & Verdict
+Deep Dives: Core Review Issues & Targeted Corrections
+2.1 Global RBAC Tables vs Shop-Specific Custom Roles Claim
+2.2 PostgreSQL RLS & Cross-Tenant Read Protection
+2.3 Missing OPENING_RECONCILIATION Movement Type & Migration Strategy
+2.4 Verification-Token Ownership Constraints (auth_verification_tokens)
+2.5 Decimal Precision, Overflow Risks & Maximum Limits (D-25 Recalculated)
+2.6 Payment Allocation, Credits, Refunds & Conservation of Money (D-10 / D-22)
+2.7 Single-Transaction Idempotency Model (D-24)
+2.8 Append-Only Financial Records vs Mutable Refund Lifecycle (D-27)
+2.9 Archived Product Restoration Workflow (D-23)
+2.10 GST, UTGST & State-Code Master (D-08 / D-31)
+2.11 Complete RBAC Permission Matrix & Security Enforcement (D-03 / D-26)
+Table-by-Table Architecture Review (All 24 Baseline Tables + Proposed Deltas)
+Contradictions, Missing Constraints & Implementation Risks Summary
+Frontend & API Response Compatibility Matrix
+Transaction Workflow Verification Matrix
+GST & Accounting Assumptions Requiring Professional Verification
+Separation: Fresh-Backend v1 Decisions vs Migration-Only Blockers
+Recommended v1 Architecture Decisions (Awaiting Sign-Off)
+Unresolved Migration-Only Blockers
+Phase 2 Implementation Plan
+FINAL PRE-DDL SIGN-OFF
+Inspection & Non-Modification Attestation
+1. Executive Summary & Verdict
+Verdict: Conditionally Ready for Phase 2 Pending Formal Sign-Off in Section 12
+
+The Phase 1 design in NEW_BACKEND_DATABASE_DESIGN.md establishes a strong foundation: 24 normalized tables preserving all 10 legacy table names and numeric IDs, composite (shop_id, id) foreign keys preventing cross-tenant writes, DECIMAL(12,3) fractional inventory with strict no-silent-conversion unit rules, DECIMAL(14,4)/(14,2) money types, row-locked atomic sequences, and partial-return tables. [VERIFIED]
+
+However, the review and targeted pre-DDL correction pass identified 7 high-severity defects/contradictions, 8 critical pre-DDL refinements (D-25 combined-limit overflow math, D-10/D-22 conservation-of-money semantics, D-24 single-TX idempotency, D-27 separated mutable refund settlement, D-23 archived-product restore workflow, UTGST support, D-31 state-code master, and full RBAC permission matrix), 13 additional open decisions (D-19–D-31), and 10 GST/accounting assumptions that must be formally signed off before writing Phase 2 Prisma schemas and SQL migrations:
+
+#	Severity	Issue	Location in Phase 1 Docs
+1	High	roles PK contradiction: OPEN_DATABASE_DECISIONS.md previously claimed DB RBAC supports per-shop custom roles without schema churn, yet roles has a global code PK with no shop_id.	Design L155-L157 vs prior Decisions
+2	High	Trigger-vs-FK & mutable-column crash (D-27): BEFORE UPDATE OR DELETE immutability trigger blocks ON DELETE SET NULL on stock_movements AND would block updating a mutable refund_status column if stored on order_returns.	Design L316, L323; Sec. 2.8
+3	High	auth_verification_tokens cross-tenant & orphan hole: 3 nullable independent FKs, non-composite staff_member_id FK, and no purpose-specific CHECK.	Design L148-L152
+4	High	Missing 'opening_reconciliation' movement type & CHECKs despite D-14 proposing it; casing mismatch (UPPERCASE vs legacy lowercase).	Design L317-L324 vs Decisions D-14
+5	High	Cross-order / cross-supplier / cross-customer relational holes: order_return_items can reference an order_item from a different order; supplier_payments can reference another supplier's purchase; customer_payments can reference another customer's order.	Design L269-L270, L277, L306
+6	High	idempotency_keys race condition (D-24): status_code/response_body are NOT NULL with no state (IN_PROGRESS/COMPLETED), breaking single-transaction insert-first concurrency reservation.	Design L195-L199; Sec. 2.7
+7	High	Cross-tenant read gap & RLS gate (D-06): Composite FKs only block cross-tenant writes, not reads; RLS (app_runtime NOBYPASSRLS, FORCE RLS, per-TX set_config(..., true)) must be a mandatory production-cutover gate.	Design L70, Sec. 8 (L3), Sec. 2.2
+
+Additional notable catches (including targeted pre-DDL corrections):
+
+DECIMAL(14,2) max value understated by 100× at Design L334 (999,999,999,999.99 is ~₹99,999.99 crore / ~₹1 lakh crore, not ~₹999 crore); combined qty × unit_price under independent Zod bounds reached ~10^14, exceeding DECIMAL(14,2) (and 1.28 × 10^14 with 28% GST exceeded DECIMAL(16,2)) — fixed via mandatory combined limits in Section 2.5; DECIMAL(5,2) cannot hold 0.125% (half of 0.25% GST).
+Conservation-of-money hazard (D-10/D-22): Naive unpaid_portion subtraction after an unallocated account payment silently loses customer money — fixed with explicit account-level offset/refund math in Section 2.6.
+UTGST & gst_state_codes (D-08/D-31): 5 Union Territories without legislatures levy CGST + UTGST (not SGST); special codes 97/99 and retired codes 25/28 cannot be collapsed into a regex ^[0-9]{2}$ — fixed in Section 2.10.
+Partial returns break revenue/GST sums if reports keep summing immutable orders.grand_total without subtracting order_returns totals.
+Legacy API DTO gaps: Proposed DB uses UPPERCASE enums (OWNER, ACTIVE, COMPLETED, PAID, MRP) and unit_code / order_items, whereas the existing React UI requires Title Case / lowercase enums, unit, items_json (15 keys), and JS number JSON values (not Prisma Decimal strings).
+Reports.tsx assumes CGST+SGST only (totalTaxCollected / 2); Settings.tsx renders non-'active' staff status (including 'INVITED') as a rose badge with an 'Activate' button.
+
+Important: None of the production-data unknowns block starting Phase 2 on a fresh PostgreSQL database once Section 12 (FINAL PRE-DDL SIGN-OFF) is formally approved. Only D-01, D-09, and the execution choice of D-14 strictly block production data migration (Phase 4).
+
+2. Deep Dives: Core Review Issues & Targeted Corrections
+2.1 Global RBAC Tables vs Shop-Specific Custom Roles Claim
+Exact Contradiction [VERIFIED]:
+NEW_BACKEND_DATABASE_DESIGN.md:155-157 defines roles with a global primary key code VARCHAR(32) PK (OWNER, MANAGER, CASHIER, INVENTORY_CLERK) and no shop_id column. role_permissions keys on (role_code, permission_code) globally, and staff_members.role_code references roles(code) globally (L178).
+OPEN_DATABASE_DECISIONS.md:53 claims Option A "supports future per-shop custom roles without schema churn."
+Why That Claim Is False [PROPOSED]:
+If Shop A creates a custom role 'SUPERVISOR', it pollutes the global roles table for Shop B (cross-tenant metadata leak) and prevents Shop B from creating its own 'SUPERVISOR' with different permissions (PK collision).
+Migrating later from roles.code PK to a tenant-aware surrogate PK (roles.id) requires changing PKs, rewriting FKs in role_permissions and staff_members, migrating existing rows, and rewriting authorization queries — significant schema churn, not zero churn.
+Even adding nullable shop_id to roles creates a PostgreSQL FK subtlety: a plain composite FK staff_members(shop_id, role_id) -> roles(shop_id, id) rejects global system roles where roles.shop_id IS NULL (because NULL != shop_id under MATCH SIMPLE skips check — wait, worse: under MATCH SIMPLE it would allow a mismatched non-null role_id only if shop_id were null, which it isn't; when both columns are NOT NULL, MATCH SIMPLE requires an exact (shop_id, role_id) match in roles, so system roles with roles.shop_id IS NULL fail the FK check!).
+Options Compared:
+Option	Schema Shape	Pros	Cons	Verdict
+Original Option A (roles.code global PK)	3 tables, no shop_id	Editable global role matrix in DB	Cannot safely hold per-shop custom roles; adds joins & seed overhead for no custom-role benefit	Reject as written
+Option B: Enum + Static TS Matrix	role_code enum/CHECK + versioned TS map in Fastify	Zero extra tables/joins, compile-time type safety, honest v1 scope, trivially fast RBAC checks	Changing a permission requires a code deploy; no runtime custom roles	Recommended for v1
+Option A-Fixed (Per-shop custom roles ready)	roles(id SERIAL PK, shop_id INT NULL, code, is_system) + partial unique indexes (WHERE shop_id IS NULL and WHERE shop_id IS NOT NULL) + either (i) clone system roles per shop on creation so composite FK (shop_id, role_id) works, or (ii) enforce ownership via trigger + app check	True isolated per-shop custom roles later	Extra complexity, cloning sync or trigger overhead, unnecessary unless custom roles are on the near-term roadmap	Defer until custom roles are a confirmed product requirement
+2.2 PostgreSQL RLS & Cross-Tenant Read Protection
+Current Gap [VERIFIED]:
+NEW_BACKEND_DATABASE_DESIGN.md:70 accurately relies on composite FKs (shop_id, parent_id) — but composite FKs only prevent cross-tenant writes (inserting/updating a child pointing at another shop's parent).
+Composite FKs provide zero protection against cross-tenant reads (e.g., forgetting WHERE shop_id = $shopId on a SELECT, DELETE, or $queryRaw). Section 8 item 3 treats RLS as optional and defers it to D-06 without documenting PostgreSQL pooling/role/auth pitfalls.
+Concrete Cross-Tenant Read Vectors to Guard Against:
+Direct PK lookups without shop_id: order.findUnique({ where: { id } }), product.findUnique({ where: { id } }), stockMovement.findUnique({ where: { id } }), orderReturn.findUnique({ where: { id } }).
+Child-table queries by parent PK without joining/filtering shop_id: order_items WHERE order_id = $1, order_return_items WHERE return_id = $1, customer_payments WHERE customer_id = $1.
+Unscoped $queryRaw / reporting aggregates (historically easy to forget shop_id on subqueries or CTEs).
+idempotency_keys replay lookups if keyed only by idempotency_key without shop_id.
+Pre-tenant auth flows (login, register, staff_members lookup by user_id) where no current_shop_id exists yet.
+Legacy codebase precedent: unscoped reads/writes already occurred in api/orders.js:417-421,451-455 and secondary updates in api/customers.js:109, api/orders.js:328,391, api/suppliers.js:113,146,204. [VERIFIED]
+Technical Requirements If/When RLS Is Enabled [PROPOSED]:
+Non-superuser, non-owner DB role: PostgreSQL table owners and SUPERUSER / BYPASSRLS roles silently bypass RLS. Run Fastify with an app_runtime role (NOBYPASSRLS, DML-only) and apply ALTER TABLE ... ENABLE ROW LEVEL SECURITY; ALTER TABLE ... FORCE ROW LEVEL SECURITY; (migrations run as a separate app_migrator owner role).
+Fail-closed SET LOCAL per transaction: Never use session-level SET app.current_shop_id — with connection pooling (Prisma pool or PgBouncer transaction mode), session variables leak between tenants! Always execute SELECT set_config('app.current_shop_id', $1, true) inside prisma.$transaction, and write policies fail-closed: USING (shop_id = NULLIF(current_setting('app.current_shop_id', true), '')::int) so an unset context returns 0 rows instead of throwing or leaking all rows.
+Explicit pre-tenant auth boundary: users, auth_identities, sessions, and auth_verification_tokens are not strictly shop-scoped during login/refresh; shops and staff_members must be queried by user_id before a shop is selected (use a narrow separate policy using app.current_user_id or a dedicated SECURITY DEFINER function / restricted auth-lookup DB role — never disable RLS on business tables!).
+Performance: Every RLS predicate touches shop_id — all tenant tables already index (shop_id, ...), keeping RLS overhead minimal.
+Prisma caveat: Prisma Client Extensions ($extends) do not automatically wrap standalone queries in a transaction unless you explicitly route all tenant reads/writes through a withShopTx(shopId, fn) helper and lint/ban raw prisma.<model> access outside repositories.
+Recommendation: For Phase 2 v1, implement Option A+ first (withShopContext mandatory repository wrapper + composite FKs + CI cross-tenant read/write integration test suite that runs every endpoint as Shop B against Shop A IDs), and treat PostgreSQL RLS (app_runtime role NOBYPASSRLS + FORCE RLS + set_config(..., true)) as a mandatory production-cutover gate (required before any live merchant data is served; not optional!).
+2.3 Missing OPENING_RECONCILIATION Movement Type & Migration Strategy
+Exact Contradiction [VERIFIED]:
+NEW_BACKEND_DATABASE_DESIGN.md:317 enumerates only 8 legacy lowercase types: 'sale' | 'purchase' | 'customer_return' | 'cancellation_reversal' | 'damaged' | 'expired' | 'lost' | 'manual_adjustment'.
+OPEN_DATABASE_DECISIONS.md:110 (D-14) proposes inserting a synthetic 'OPENING_RECONCILIATION' row (UPPERCASE!) during ETL for drifted SKUs.
+Design L317-L324 also omits CHECK (movement_type IN (...)), omits CHECK (reference_type IS NULL OR reference_type IN (...)), and omits 'reconciliation' from reference_type.
+Frontend Compatibility Check [VERIFIED]:
+src/pages/StockHistory.tsx:45-55 defines TYPE_META with the 8 lowercase strings only.
+src/pages/StockHistory.tsx:424-427 safely falls back to { label: m.movement_type, variant: 'neutral' } for unknown movement types — and src/components/ProductStockHistoryModal.tsx:162-163 has the same safe fallback!
+However, MOVEMENT_FILTERS (StockHistory.tsx:32-43) and api/stock-movements.js filter switches (api/stock-movements.js:97-117) do not include 'opening_reconciliation' yet, and src/types/index.ts:161-169 lacks it in the TypeScript union.
+Edge Cases in Migration Strategy [PROPOSED]:
+Use lowercase 'opening_reconciliation' (matching all 8 existing types!) and add 'reconciliation' to reference_type, enforced via explicit DB CHECK constraints in DDL from Day 1.
+Negative reconciliation drift: If SUM(legacy_movements.quantity_change) is greater than products.stock_quantity, the synthetic reconciliation row has negative quantity_change (e.g., previous_stock = 15.000, quantity_change = -3.000, new_stock = 12.000). Both must satisfy >= 0 and new_stock = previous_stock + quantity_change!
+Corrupt individual legacy rows: If an individual historical row violates new_stock = previous_stock + quantity_change (e.g., manual DB edit or legacy parseInt bug in api/_stock.js:44), inserting it straight into stock_movements fails CHECK (new_stock = previous_stock + quantity_change) (L321)! Note: the Phase 1 design does not have an is_migrated flag.
+Recommended dual strategy:
+Add 'opening_reconciliation' + 'reconciliation' + CHECK constraints to stock_movements now (fresh DDL).
+Option 1 (Preferred for Phase 4 ETL if legacy rows are algebraically valid): Preserve all legacy rows intact and insert one 'opening_reconciliation' row per SKU whose cumulative sum != products.stock_quantity, logging full details in a migration variance report.
+Option 2 (Fallback only if D-01 finds corrupt per-row math): Quarantine raw pre-migration rows in a read-only legacy_stock_movements_archive table (without algebraic CHECK) and seed clean 'opening_reconciliation' baseline rows in stock_movements — keeping the live ledger 100% mathematically invariant (NOT relaxing the CHECK constraint permanently on the live table!).
+2.4 Verification-Token Ownership Constraints (auth_verification_tokens)
+Current Schema Defects [VERIFIED] (NEW_BACKEND_DATABASE_DESIGN.md:148-152):
+Cross-tenant FK hole: shop_id references shops(id) and staff_member_id references staff_members(id) independently — PostgreSQL accepts a token with shop_id = 1 pointing to staff_member_id = 99 belonging to shop_id = 2!
+Missing purpose-specific ownership CHECK: All 3 FKs (user_id, shop_id, staff_member_id) are independently nullable. Invalid combinations are accepted (e.g., STAFF_INVITE with staff_member_id = NULL, or PASSWORD_RESET with user_id = NULL and stray shop_id = 5).
+Missing CHECK constraints: No CHECK (purpose IN ('EMAIL_VERIFY', 'PASSWORD_RESET', 'STAFF_INVITE')), no CHECK (email = lower(email)), no CHECK (expires_at > created_at), no CHECK (token_hash ~ '^[0-9a-f]{64}$').
+No superseding / active-token uniqueness: Nothing prevents issuing 50 simultaneously valid PASSWORD_RESET or STAFF_INVITE tokens for the same target.
+No revoked_at column: Resending an invite/reset must either fake consumed_at (polluting audit meaning) or leave old tokens live.
+Email-change stale-token edge case: If a user updates users.email before clicking EMAIL_VERIFY, consuming a token without matching token.email = user.email could verify the new unverified email accidentally!
+Recommended Replacement Constraints [PROPOSED]:
+Replace independent staff_member_id FK with composite FK: FOREIGN KEY (shop_id, staff_member_id) REFERENCES staff_members(shop_id, id) ON DELETE CASCADE.
+Add revoked_at TIMESTAMPTZ(3) NULL (distinct from consumed_at).
+Add CHECK constraints:
+purpose IN ('EMAIL_VERIFY', 'PASSWORD_RESET', 'STAFF_INVITE')
+email = lower(email) AND email <> ''
+token_hash ~ '^[0-9a-f]{64}$'
+expires_at > created_at
+Ownership matrix:
+sql
+CHECK (
+  (purpose IN ('EMAIL_VERIFY', 'PASSWORD_RESET')
+    AND user_id IS NOT NULL
+    AND shop_id IS NULL
+    AND staff_member_id IS NULL)
+  OR
+  (purpose = 'STAFF_INVITE'
+    AND shop_id IS NOT NULL
+    AND staff_member_id IS NOT NULL)
+)
+(Confirm in D-19 whether STAFF_INVITE.user_id stays NULL until accept or may be pre-populated for an existing registered user.)
+Add partial unique indexes to allow at most one live unconsumed, unrevoked token per target (revoke old tokens in the same TX before inserting a new one):
+UNIQUE (user_id, purpose) WHERE purpose IN ('EMAIL_VERIFY', 'PASSWORD_RESET') AND consumed_at IS NULL AND revoked_at IS NULL
+UNIQUE (staff_member_id) WHERE purpose = 'STAFF_INVITE' AND consumed_at IS NULL AND revoked_at IS NULL
+On consume, verify inside TX: token.email === target.email, consumed_at IS NULL, revoked_at IS NULL, expires_at > now(), then atomically set consumed_at = now().
+2.5 Decimal Precision, Overflow Risks & Maximum Limits (D-25 Recalculated)
+Two Prior Errors Corrected [VERIFIED]:
+NEW_BACKEND_DATABASE_DESIGN.md:334 states DECIMAL(14,2) max 999,999,999,999.99 "Exceeds ₹999 crore." Actual value: 1 crore = 10^7, so 999,999,999,999.99 = ₹99,999.99 crore (~₹1 lakh crore / ~₹1 trillion) — understated by 100×! Meanwhile DECIMAL(14,4) max 9,999,999,999.9999 is ₹999.99 crore (~₹1,000 crore) per unit.
+CRITICAL OVERFLOW IN PRIOR REVIEW'S INDEPENDENT ZOD BOUNDS: Setting qty ≤ 999,999.999 AND unit_price ≤ 99,999,999.9999 independently permits:
+qty × unit_price = 999,999.999 × 99,999,999.9999 = 99,999,999,899,900.0000001 (~10^14, 14 integer digits) — exceeds DECIMAL(14,2) (999,999,999,999.99, 12 integer digits) by ~100×!
+Adding 28% GST in EXCLUSIVE mode = 127,999,999,871,872.00 (~1.28 × 10^14, 15 integer digits) — exceeds even DECIMAL(16,2) (99,999,999,999,999.99, 14 integer digits)!
+Even reducing unit_price to 999,999.9999 with NO combined cap yields 999,999,998,900.00 × 1.28 = 1,279,999,998,592.00, which still overflows DECIMAL(14,2)!
+Database column absolute worst case: 999,999,999.999 × 9,999,999,999.9999 = 9,999,999,999,989,900,000.0000001 (~10^19).
+IEEE-754 Number.MAX_SAFE_INTEGER Precision Audit (2^53 - 1 = 9,007,199,254,740,991) [VERIFIED]:
+PostgreSQL Type	Absolute Max	Max Scaled Integer (max × 10^scale)	Fits Number.MAX_SAFE_INTEGER?	JSON Serialization Implication
+DECIMAL(12,3)	999,999,999.999	999,999,999,999 (~10^12)	Yes	Safe as JS number
+DECIMAL(14,4)	9,999,999,999.9999	99,999,999,999,999 (~10^14)	Yes	Safe as JS number
+DECIMAL(14,2)	999,999,999,999.99	99,999,999,999,999 (~10^14)	Yes	Safe as JS number
+DECIMAL(16,2)	99,999,999,999,999.99	9,999,999,999,999,999 (~10^16)	NO (loses paisa digit!)	Must serialize as decimal string if values approach ₹90 lakh Cr
+DECIMAL(18,2)	9,999,999,999,999,999.99	999,999,999,999,999,999 (~10^18)	NO	Must serialize as decimal string
+
+(Note: Binary floating-point arithmetic like 0.1 + 0.2 is always unsafe in JS regardless of magnitude; Prisma serializes Decimal as JSON strings by default, breaking the legacy React frontend unless explicitly converted to bounded JS number in legacy /api/* DTO mappers!)
+
+Sub-Decimal GST Split Bug (DECIMAL(5,2)) [VERIFIED]: cgst_rate/sgst_rate/utgst_rate/igst_rate/gst_rate must be widened from DECIMAL(5,2) to DECIMAL(6,3) (CHECK BETWEEN 0 AND 100) so 0.25% / 2 = 0.125% never silently truncates.
+Recommended Safe Precision & Mandatory Combined Limits (v1) [PROPOSED]:
+All intermediate math runs in arbitrary-precision decimal.js (zero overflow during intermediate subtotal, discount allocation, or tax calculation!).
+Keep DECIMAL(14,2) for line/order/return/payment and v1 cumulative balances (max ₹99,999.99 Cr, preserving safe JS number transport across legacy /api/*!). Trade-off: if lifetime multi-decade shop totals ever approach ₹90,000 Cr, widen cumulative columns to DECIMAL(18,2) and move /api/v2 to string decimal JSON.
+Enforce BOTH per-field AND combined cross-field limits before any DB write (returning HTTP 400 VALIDATION_AMOUNT_LIMIT_EXCEEDED, never 500 numeric field overflow):
+Field / Computed Check	DB Column Type	Per-Field Zod Max	Mandatory Combined decimal.js Cap (HTTP 400 if exceeded)
+Line qty / adjustment qty / return qty	DECIMAL(12,3)	999,999.999	— (also validated against units.max_decimals)
+Product stock_quantity / low_stock_threshold	DECIMAL(12,3)	9,999,999.999	stock_quantity + delta <= 9,999,999.999
+Per-unit price / MRP / cost	DECIMAL(14,4)	99,999,999.9999 (~₹10 Cr/unit)	—
+Max lines per order / purchase	—	200 lines	Prevents CPU DoS & unbounded intermediate sums
+Line gross (unit_price × qty) & line_total	DECIMAL(14,2)	—	<= 999,999,999.99 (₹100 Cr / line, post-discount + post-tax!)
+Invoice subtotal, discount_amount, taxable_amount, tax_amount, grand_total, amount_paid	DECIMAL(14,2)	—	<= 999,999,999.99 (₹100 Cr / document; checked after 28% GST & round-off!)
+Cumulative balances (total_spent, total_purchased, outstanding_*)	DECIMAL(14,2) (1,000× single-invoice cap!)	Server-derived only (>= 0)	Check current + delta <= 999,999,999,999.99 before update (explicit 409 overflow alert, never 500)
+GST / split rates (gst_rate, cgst_rate, sgst_rate, utgst_rate, igst_rate)	DECIMAL(6,3) (upgrade)	0.000–100.000	cgst_rate + sgst_rate + utgst_rate + igst_rate = gst_rate
+Discount % (discount_pct)	DECIMAL(5,2)	0.00–100.00	line_discount_amount <= line_gross; bill_discount <= sum(after_line_discount)
+Invoice round-off (round_off_amount)	DECIMAL(4,2) (or 6,2)	[-1.00, 1.00] (or [-0.50, 0.50] nearest ₹1)	Prevents abusive adjustments disguised as round-off
+Boundary Check Verification: 100.000 × 9,999,999.9999 = 999,999,999.99 (accepted in MRP mode if total <= ₹100 Cr; rejected 400 in EXCLUSIVE + 18% GST because grand_total = 1,179,999,999.99 > 999,999,999.99); 100.001 × 9,999,999.9999 = 1,000,009,999.99 (rejected 400).
+2.6 Payment Allocation, Credits, Refunds & Conservation of Money (D-10 / D-22)
+Core Problem [VERIFIED]: Under account-level accounting (D-10 Option A), an unallocated account payment (order_id = NULL) reduces customers.outstanding_balance without modifying any order's amount_paid or payment_status. Never assume an unallocated payment settled a specific order.
+Danger of Naive Cancellation Formula: Subtracting only order.unpaid_portion from customers.outstanding_balance and refunding order.amount_paid silently destroys customer money whenever an unallocated account payment has lowered outstanding_balance below order.unpaid_portion!
+Decision on Separate Tables (payment_allocations vs customer_credits) [PROPOSED]:
+Are customer_payment_allocations required in v1? No — defer to v1.1 if strict per-invoice aging/settlement UI is requested.
+Is a separate customer_credits wallet required in v1? No for Option 1 (recommended) — convert any excess reversal value into a refund obligation in return_refund_settlements (paid out via customer_payments(direction='REFUND')), keeping customers.outstanding_balance >= 0 strictly. Yes for Option 2 only if merchants want to hold store credit for future invoices without paying cash out (customer_credits ledger, credit_balance >= 0, CREDIT_ISSUED / CREDIT_APPLIED events).
+Exact Accounting Rules (Account-Level Option 1 — Zero Money Created or Lost):
+Order-linked payment (order_id IS NOT NULL): Validate order.status IN ('PENDING','COMPLETED'), order.customer_id === customer_id, 0 < amount <= order.grand_total - order.amount_paid - prior_order_refund_offsets (actually simpler: track order.amount_paid as cash paid toward that invoice specifically, disallow amount > grand_total - amount_paid, AND disallow amount > cust.outstanding_balance so account balance never goes negative!). Insert customer_payments(direction='PAYMENT', order_id). Increment order.amount_paid; decrement cust.outstanding_balance.
+Unallocated account payment (order_id IS NULL): Validate 0 < amount <= cust.outstanding_balance (v1 rejects advances with 400). Insert customer_payments(direction='PAYMENT', order_id=NULL). Decrement cust.outstanding_balance. Do NOT alter any order's amount_paid or payment_status! (Note: when displaying order details with open due while cust.outstanding_balance < sum(order.due), UI/API exposes account_unallocated_balance = sum(active_order_due) - cust.outstanding_balance so staff know why account due is lower!)
+Cancellation / Partial Return (reversed_value > 0):
+Walk-in (customer_id IS NULL): refund_due = min(remaining_refundable_paid_on_order, reversed_value). Record order_returns + return_refund_settlements (PENDING -> COMPLETED with customer_payments? No — walk-in has no customer_id, so record cash/UPI refund directly inside return_refund_settlements (refund_method, status, amount) without requiring a fake customer row! Important schema catch!)
+Saved Customer (customer_id IS NOT NULL):
+balance_offset = min(cust.outstanding_balance, reversed_value) -> decrement cust.outstanding_balance by balance_offset.
+excess_refund_due = reversed_value - balance_offset.
+Decrement cust.total_spent by reversed_value (exact reversal of invoiced value; never clamp silently — log anomaly if drift detected!).
+If excess_refund_due > 0: create return_refund_settlements(status='PENDING', amount=excess_refund_due) (or immediately 'COMPLETED' + customer_payments(direction='REFUND', return_id, amount=excess_refund_due) when paid out synchronously at the counter!).
+Important Policy Disclosure (Scenario G below): Without payment_allocations, cancelling a partially paid order while another order is unpaid automatically applies the paid amount as an account offset against the customer's remaining balance unless the cashier explicitly triggers a cash refund (which restores outstanding_balance by the refunded amount via direction='REFUND_CASH_OUT' or ADJUSTMENT_DEBIT — keeping net conservation exact!).
+Independently Verified Numerical Examples:
+Scenario	State Before Action	Action	Accounting Steps	Post-Action Conservation Proof
+A: Unallocated payment + Full Cancel (shows why naive formula fails!)	Order #1: ₹1,000.00 (paid ₹200.00, due ₹800.00). Order #2: ₹500.00 (paid ₹0.00, due ₹500.00). Unallocated payment: ₹900.00 (order_id=NULL). cust.outstanding_balance = ₹400.00, total_spent = ₹1,500.00. (Order #1 still shows paid=200; Order #2 still shows paid=0!)	Cancel Order #1 (reversed_value = ₹1,000.00)	Wrong naive (bal - 800, refund 200): keeps ₹900 cash for ₹500 goods (₹400 LOST!). Correct: balance_offset = min(400, 1000) = ₹400.00 (bal -> ₹0.00); excess_refund_due = 1000 - 400 = ₹600.00; total_spent -> ₹500.00.	Cash in (200 + 900 = ₹1,100.00) − Refund (₹600.00) = ₹500.00 == Active Order #2 (₹500.00). Balance = ₹0.00. Drift = ₹0.00.
+B: 3-batch partial return (MRP + bill discount)	Order #3 paid cash ₹450.00 (bal=₹0.00). Item X: 2.000 kg @ ₹150.00 MRP (18%), Item Y: 1.000 pcs @ ₹200.00 MRP (18%), bill disc ₹50.00 (X: ₹30.00, Y: ₹20.00). X net = ₹270.00 (taxable ₹228.81, tax ₹41.19, CGST ₹20.60, SGST ₹20.59).	Return X in 3 batches: 0.700 kg, 0.650 kg, 0.650 kg (final uses residual cap: orig - prior_sum)	Batch 1 (0.700): total=₹94.50, taxable=₹80.08, tax=₹14.42 (7.21/7.21). Batch 2 (0.650): total=₹87.75, taxable=₹74.36, tax=₹13.39 (6.70/6.69). Batch 3 (final 0.650 residual): total=₹87.75, taxable=₹74.37, tax=₹13.38 (6.69/6.69).	Sums: 94.50+87.75+87.75 = ₹270.00; taxable = ₹228.81; tax = ₹41.19; CGST = ₹20.60; SGST = ₹20.59. Exact to ₹0.01!
+C: Partial return exceeding balance	Order #4: ₹1,000.00, paid ₹300.00, no other orders (bal = ₹700.00, total_spent = ₹1,000.00).	Return items worth ₹850.00	balance_offset = min(700, 850) = ₹700.00 (bal -> ₹0.00); excess_refund_due = 850 - 700 = ₹150.00; total_spent -> ₹150.00.	Goods kept ₹150.00 == Cash paid (₹300.00) − Refund (₹150.00). Balance = ₹0.00. Drift = ₹0.00.
+D: Partial return within balance	Same Order #4 (₹1,000.00, paid ₹300.00, bal = ₹700.00).	Return items worth ₹400.00	balance_offset = min(700, 400) = ₹400.00 (bal -> ₹300.00); excess_refund_due = ₹0.00; total_spent -> ₹600.00.	Goods kept ₹600.00 == Cash paid (₹300.00) + Owed (₹300.00). Cash out = ₹0.00. Drift = ₹0.00.
+G: Order-linked pay + Cancel w/ another open bill	Order #1: ₹1,000.00 (paid ₹300.00). Order #2: ₹500.00 (paid ₹0.00). bal = ₹1,200.00.	Cancel Order #1 (₹1,000.00)	Default account-offset: balance_offset = min(1200, 1000) = ₹1,000.00 (bal -> ₹200.00), excess_refund_due = ₹0.00 (Order #1's ₹300 automatically covers part of Order #2!). Optional explicit Cash Refund (₹300): refund ₹300 AND leave bal = ₹500.00.	Default: cash ₹300 + owed ₹200 = ₹500.00 == Order #2. Cash-refund option: cash 0 + owed ₹500 = ₹500.00. Both exact!
+
+(Same exact mirror rules apply to suppliers, supplier_purchases, and supplier_payments.)
+
+2.7 Single-Transaction Idempotency Model (D-24)
+Chosen Architecture [PROPOSED] — Single PostgreSQL Transaction (Preferred; No External Side Effects Inside TX):
+Because checkout, adjustments, returns, purchases, and payments execute purely local PostgreSQL writes (no external card-capture gateway inside the DB transaction), reservation + business mutation + completed response commit atomically inside ONE prisma.$transaction(..., { isolationLevel: 'ReadCommitted' }):
+Step 1 — Canonicalize & Hash: Compute request_hash = SHA-256(canonicalJson(validatedBody)) (lowercase hex, 64 chars).
+Step 2 — Atomic Insert-First Reservation (inside TX):
+sql
+INSERT INTO idempotency_keys (shop_id, endpoint, method, idempotency_key, request_hash, state, created_at, updated_at, expires_at)
+VALUES ($1, $2, $3, $4, $5, 'IN_PROGRESS', now(), now(), now() + interval '72 hours')
+ON CONFLICT (shop_id, endpoint, method, idempotency_key) DO NOTHING
+RETURNING id;
+Step 3 — If RETURNING id returned NO row (duplicate key exists!):
+Read the existing row (SELECT request_hash, state, status_code, response_body FROM idempotency_keys WHERE ...). (PostgreSQL automatically blocks Step 2 on the unique index until an in-flight TX 1 either commits or rolls back! Therefore, under the single-TX model, Step 3 only ever sees state = 'COMPLETED'!)
+If existing.request_hash !== request_hash -> rollback/return HTTP 409 Conflict (IDEMPOTENCY_PAYLOAD_MISMATCH).
+If existing.state === 'COMPLETED' -> return exact stored status_code + response_body with header Idempotency-Replayed: true (zero duplicate order/stock/payment write!).
+Step 4 — If RETURNING id returned a row (winner!): Execute full business workflow (products lock, sequence bump, inserts, stock movement, ledger update).
+Step 5 — Complete & Commit Atomically:
+sql
+UPDATE idempotency_keys
+SET state = 'COMPLETED', status_code = $1, response_body = $2, updated_at = now()
+WHERE id = $3;
+Then COMMIT.
+Failure & Edge-Case Behavior:
+Concurrent identical request: TX 2 blocks on Step 2's unique index until TX 1 finishes. If TX 1 commits, TX 2 sees zero returned rows, reads TX 1's COMPLETED row in Step 3, and replays the exact 201 order response! If TX 1 rolls back (e.g., insufficient stock 400 or DB crash), PostgreSQL unblocks TX 2, inserts TX 2's reservation cleanly, and lets TX 2 retry!
+Server crash mid-TX: Because reservation is inside the same uncommitted DB transaction, PostgreSQL automatically rolls back the IN_PROGRESS row on connection drop! No separate stale-reservation reaper is needed for pure DB transactions! (Introduce a separate committed reservation + 5-min stale-lock recovery job only if a future feature adds an external payment-gateway HTTP call outside the DB transaction.)
+Deterministic error policy: Business 4xx errors (400, 404, 409) roll back the TX completely (so fixing stock or input and retrying with the same key succeeds — do not cache 4xx business rejections unless explicitly desired).
+Post-72h TTL expiry: Once the cleanup job purges the idempotency_keys row after 72h, the permanent partial UNIQUE (shop_id, idempotency_key) on entity tables (orders, order_returns, customer_payments, supplier_purchases, supplier_payments, stock_movements) still prevents any duplicate order/charge! Phase 2 catches PostgreSQL 23505 on that index and returns 409 Conflict (DUPLICATE_IDEMPOTENCY_KEY) — never a 500 or duplicate record!
+Schema Adjustment: Add state VARCHAR(16) NOT NULL CHECK (state IN ('IN_PROGRESS', 'COMPLETED')), nullable status_code/response_body with CHECK ((state = 'IN_PROGRESS' AND status_code IS NULL AND response_body IS NULL) OR (state = 'COMPLETED' AND status_code BETWEEN 100 AND 599 AND response_body IS NOT NULL)), and updated_at TIMESTAMPTZ(3) NOT NULL DEFAULT now().
+2.8 Append-Only Financial Records vs Mutable Refund Lifecycle (D-27)
+Contradiction Eliminated [VERIFIED]: Putting a mutable refund_status (PENDING -> REFUNDED) on order_returns while also applying a BEFORE UPDATE OR DELETE immutability trigger on order_returns makes legitimate refund-status transitions impossible! Likewise, ON DELETE SET NULL FKs on stock_movements trigger BEFORE UPDATE and crash deletions.
+Clean Separation Architecture [PROPOSED]:
+Layer	Tables	Mutability Rule	FK Delete Policy	How Corrections / Lifecycle Changes Work
+Immutable Fact Ledgers (no mutable status columns!)	stock_movements, order_returns, order_return_items, customer_payments, supplier_payments	Strict BEFORE UPDATE OR DELETE trigger raising exception	ON DELETE RESTRICT on all outgoing FKs (soft-delete users/products/customers/suppliers only!)	Never edit or delete. Bounced cheque, failed UPI refund, chargeback, or keying error inserts a new compensating event row (e.g., direction = 'REFUND_REVERSAL' or 'PAYMENT_REVERSAL' referencing reverses_payment_id self-FK on customer_payments/supplier_payments, or 'ADJUSTMENT_DEBIT'/'ADJUSTMENT_CREDIT').
+Mutable Refund Workflow State (small sidecar table — NO immutability trigger)	return_refund_settlements (+1 table)	Standard row with version INT optimistic lock & updated_at	return_id FK -> order_returns(shop_id, id) RESTRICT; nullable settlement_payment_id FK -> customer_payments(shop_id, id) RESTRICT (nullable for walk-in refunds or pending payouts!)	Tracks settlement_type ('BALANCE_OFFSET' | 'CASH_UPI_REFUND' | 'MIXED'), refund_amount_due, refund_method (nullable), status ('NOT_REQUIRED' | 'PENDING' | 'PROCESSING' | 'COMPLETED' | 'FAILED' | 'REVERSED'), failure_reason, settled_at, settled_by_user_id.
+Transition Guarantee: Flipping return_refund_settlements.status from 'PENDING' -> 'PROCESSING' -> 'COMPLETED' (or 'FAILED' -> 'PENDING' retry) never touches order_returns or customer_payments. When a payout completes, the TX inserts an immutable customer_payments(direction='REFUND', return_id=...) row and links settlement_payment_id. If a bank refund later bounces, a new TX inserts customer_payments(direction='REFUND_REVERSAL', reverses_payment_id=...) and transitions return_refund_settlements.status = 'REVERSED' (restoring customer refund-due / balance cleanly!).
+(Note: order_returns must also drop its mutable refund_method column and keep only the immutable credit-note header facts + refund_taxable, refund_cgst, refund_sgst, refund_utgst, refund_igst, refund_tax, refund_amount!)
+2.9 Archived Product Restoration Workflow (D-23)
+
+If (shop_id, sku) and (shop_id, barcode) WHERE barcode <> '' remain globally unique across active + archived (is_active = false) products, Phase 2 must ship restoration day one — otherwise merchants permanently lose the ability to re-add an archived SKU or barcode! [PROPOSED]
+
+Conflict Response on POST /api/products & PUT /api/products (409 Conflict):
+Strictly query within shop_id (never reveal another shop's product!).
+Distinguish CONFLICT_ACTIVE_PRODUCT vs CONFLICT_ARCHIVED_PRODUCT:
+json
+{
+  "error": "SKU \"TEA-250\" belongs to an archived product.",
+  "code": "CONFLICT_ARCHIVED_PRODUCT",
+  "conflict_field": "sku",
+  "archived_product": {
+    "id": 42,
+    "name": "Tata Tea 250g",
+    "sku": "TEA-250",
+    "barcode": "8901234567890",
+    "unit": "pack",
+    "stock_quantity": 0
+  }
+}
+List Archived Products: GET /api/products?includeArchived=true (or ?archived=only, default false so legacy UI behavior stays 100% unchanged!).
+Restore Endpoint: POST /api/products/:id/restore (RBAC: products:restore -> OWNER, MANAGER, INVENTORY_CLERK; see Section 2.11).
+Inside a single TX (locking product row FOR UPDATE):
+Verify product exists in shop_id (else 404).
+Verify is_active === false (else 409 ALREADY_ACTIVE).
+Verify referenced units.is_active === true for unit_code (else 409 UNIT_DEPRECATED).
+Optional metadata update (name, category, hsn_code, purchase_price, selling_price, gst_rate, low_stock_threshold, barcode — validated via normal Zod schemas & uniqueness checks!).
+Do NOT allow changing unit_code (if transactions exist, D-18) or silently overwriting stock_quantity! Preserved stock_quantity remains intact; new stock goes through POST /api/stock-movements (preserving unbroken ledger history!).
+Set is_active = true, version = version + 1, updated_at = now() (plus optional archived_at = NULL, restored_at = now(), restored_by_user_id = user.id).
+Minimal Phase 3 UI Follow-Up: Add an "Archived" filter toggle + "Restore" action on Inventory, and handle CONFLICT_ARCHIVED_PRODUCT inside ProductFormModal with a one-click "Restore Archived Product" prompt.
+2.10 GST, UTGST & State-Code Master (D-08 / D-31)
+
+IMPORTANT
+
+Legal/tax statements below summarize statutory structure retrieved during review for software schema readiness only. Confirm exact applicability, notifications, and portal validations with a qualified Indian CA before enabling live GST invoicing.
+
+A. Why shop.state_code === place_of_supply_state_code Is NOT Sufficient — UTGST & Special Regimes
+UTGST Act, 2017 ([VERIFIED] statutory structure; confirm edge cases with CA):
+28 States -> intra-state supply: CGST + SGST.
+3 Union Territories with legislature (01 Jammu & Kashmir, 07 Delhi, 34 Puducherry) -> treated as "States" under GST -> intra-UT supply: CGST + SGST.
+5 Union Territories without legislature (04 Chandigarh, 26 Dadra & Nagar Haveli and Daman & Diu, 31 Lakshadweep, 35 Andaman & Nicobar Islands, 38 Ladakh) -> intra-UT supply: CGST + UTGST (NOT SGST — numerically equal rate, distinct statutory tax head & GSTR-1 field!).
+Inter-state / inter-UT (e.g., Ladakh 38 -> J&K 01, Karnataka 29 -> Maharashtra 27) -> IGST.
+Non-Simple Cases That Break Pure Code Equality (verify with CA G-03):
+Supply to an SEZ unit/developer in the same state (inter-state / zero-rated under IGST Act Sec. 7(5)!).
+Exports / deemed exports / imports / reverse-charge (RCM) / OIDAR / bill-to-ship-to differences.
+Therefore add an explicit tax_regime enum/CHECK column on orders: 'INTRA_STATE' | 'INTRA_UT' | 'INTER_STATE' | 'SEZ_ZERO_RATED' | 'EXPORT' | 'UNSPECIFIED_LEGACY' (with default derived carefully from gst_state_codes.territory_type when tax_regime is standard domestic, and never hardcoded strictly from code equality!).
+Schema Decision on utgst_rate & utgst_amount [PROPOSED]: Include both now in DDL (default 0.000 / 0.00):
+orders: add tax_regime, utgst_amount DECIMAL(14,2) DEFAULT 0. Update CHECK: cgst_amount + sgst_amount + utgst_amount + igst_amount = tax_amount + regime mutual exclusion (INTRA_STATE -> utgst=0, igst=0; INTRA_UT -> sgst=0, igst=0; INTER_STATE -> cgst=0, sgst=0, utgst=0; SEZ_ZERO_RATED/EXPORT -> CA confirm igst vs 0!).
+order_items: add utgst_rate DECIMAL(6,3) DEFAULT 0, utgst_amount DECIMAL(14,2) DEFAULT 0. Update CHECK: cgst_rate + sgst_rate + utgst_rate + igst_rate = gst_rate and amount sum = tax_amount.
+order_returns & order_return_items: add refund_utgst / utgst_amount (for GSTR-1 Table 9B Credit Notes).
+supplier_purchases (optional nullable ITC columns, D-29): add utgst_amount DECIMAL(14,2) NULL.
+reports API: return utgst alongside cgst, sgst, igst (keeping existing Reports.tsx keys untouched; UI update later when UT shops onboard).
+B. Reference Table gst_state_codes (+1 Table, Replacing Fragile Regex ^[0-9]{2}$)
+
+Separate active, retired, and special codes explicitly — do not hardcode an unverified single interpretation!
+
+Category	Codes	territory_type	intra_tax_head	Valid for New Shop?	Valid for POS?	Notes / Authoritative Source Check
+28 Active States	02, 03, 05, 06, 08–24, 27, 29, 30, 32, 33, 36, 37	STATE	SGST	Yes	Yes	36 Telangana, 37 Andhra Pradesh (New)
+3 UTs with Legislature	01 (J&K), 07 (Delhi), 34 (Puducherry)	UT_WITH_LEGISLATURE	SGST	Yes	Yes	Treated as States under GST law (J&K post-31 Oct 2019 still uses SGST)
+5 UTs without Legislature	04 (Chandigarh), 26 (DNH & DD), 31 (Lakshadweep), 35 (A&N Islands), 38 (Ladakh)	UT_WITHOUT_LEGISLATURE	UTGST	Yes	Yes	26 merged 26 Jan 2020; 38 Ladakh effective 31 Oct 2019 — verify CA G-03
+Retired / Historical	25 (Daman & Diu pre-2020 merger); 28 (Undivided Andhra Pradesh pre-2014)	RETIRED	NULL	No (migration read-only)	No (migration read-only)	Keep is_active = false strictly so historical legacy GSTINs/records import without crashing (D-01)! Reject on new writes.
+Special Codes	97 (Other Territory — e.g., EEZ / continental shelf; verify notified bodies); 99 (context-dependent!)	SPECIAL	NULL	No (unless CA approves context)	Context-flagged only	Do NOT hardcode single meaning for 99: official NIC e-Way Bill list (docs.ewaybillgst.gov.in/apidocs/state-code.html) labels 99 = OTHER COUNTRY, whereas several GSTIN/OIDAR guides label 99 = CENTRE JURISDICTION (OIDAR). Verify against GSTN GSTR-1 JSON schema, CBIC notifications, NIC e-Invoice API master, and NIC e-Way Bill API master (also check 96 Foreign Country in e-Invoice schemas!)
+Schema: gst_state_codes(code CHAR(2) PK, name VARCHAR(80), territory_type VARCHAR(24), intra_tax_head VARCHAR(8) NULL, is_active_for_shop BOOLEAN, is_active_for_pos BOOLEAN, allowed_contexts TEXT[], effective_from DATE NULL, effective_to DATE NULL, notes TEXT). Foreign-key shops.state_code, customers.state_code, suppliers.state_code, orders.place_of_supply_state_code -> gst_state_codes(code) ON DELETE RESTRICT.
+2.11 Complete RBAC Permission Matrix & Security Enforcement (D-03 / D-26)
+
+Fastify checks permission server-side on every route after validating the JWT and active staff_members row (status = 'ACTIVE', shop_id = jwtShopId). [PROPOSED] — confirm any business-preference tweaks before Slice 1!
+
+Legend: ✓ = Allowed · ✗ = 403 Forbidden (or 401 if unauthenticated / INACTIVE / INVITED) · Own = Self profile/session only · No Cost = Redacts purchase_price / cost / profit fields!
+
+Route / Operation	Permission Code	OWNER	MANAGER	CASHIER	INVENTORY_CLERK	INVITED	INACTIVE
+GET /api/auth/me, POST /api/auth/logout, POST /api/auth/switch-shop	(authenticated)	✓	✓	✓	✓	Own invite only	✗ (401)
+GET /api/dashboard	dashboard:read	✓	✓	✓ (no profit)	✓ (no profit/sales?)	✗	✗
+GET /api/settings	settings:read	✓	✓	✗ (shop print subset via /me)	✗	✗	✗
+PUT /api/settings (shop profile, GSTIN, prefix)	settings:write	✓	✗	✗	✗	✗	✗
+POST /api/settings (invite staff), PATCH/DELETE (manage non-Owner staff)	staff:manage	✓	✗ (or non-Manager? Confirm)	✗	✗	✗	✗
+GET /api/products (?includeArchived=false)	products:read	✓	✓	✓ (No Cost)	✓	✗	✗
+GET /api/products?includeArchived=true	products:read_archived	✓	✓	✗	✓	✗	✗
+GET /api/products (purchase_price visible)	products:read_cost	✓	✓	✗	✓	✗	✗
+POST /api/products	products:create	✓	✓	✗	✓	✗	✗
+PUT /api/products	products:update	✓	✓	✗	✓	✗	✗
+DELETE /api/products (soft archive)	products:archive	✓	✓	✗	✗	✗	✗
+POST /api/products/:id/restore	products:restore	✓	✓	✗	✓	✗	✗
+GET /api/stock-movements	stock:read	✓	✓	✗	✓	✗	✗
+POST /api/stock-movements (manual adjust)	stock:adjust	✓	✓	✗	✓	✗	✗
+GET /api/customers	customers:read	✓	✓	✓	✗	✗	✗
+POST/PUT /api/customers	customers:write	✓	✓	✓	✗	✗	✗
+DELETE /api/customers (soft archive)	customers:archive	✓	✓	✗	✗	✗	✗
+POST /api/customers?action=payment	customers:pay	✓	✓	✓	✗	✗	✗
+GET /api/orders	orders:read	✓	✓	✓ (no cost)	✗	✗	✗
+POST /api/orders (POS checkout)	orders:create	✓	✓	✓	✗	✗	✗
+PUT /api/orders (record_payment)	orders:pay	✓	✓	✓	✗	✗	✗
+PUT /api/orders (status='cancelled')	orders:cancel	✓	✓	✗	✗	✗	✗
+POST /api/orders/:id/returns / status='returned'	orders:return	✓	✓	✗	✗	✗	✗
+POST /api/orders/:id/refunds/settle (mutable settlement)	orders:refund_settle	✓	✓	✗	✗	✗	✗
+DELETE /api/orders	(disabled)	405	405	405	405	405	405
+GET /api/suppliers	suppliers:read	✓	✓	✗	✓	✗	✗
+POST/PUT /api/suppliers	suppliers:write	✓	✓	✗	✗	✗	✗
+DELETE /api/suppliers (soft archive)	suppliers:archive	✓	✓	✗	✗	✗	✗
+POST /api/suppliers?action=purchase	suppliers:purchase	✓	✓	✗	✓	✗	✗
+POST /api/suppliers?action=payment	suppliers:pay	✓	✓	✗	✗	✗	✗
+GET /api/reports (sales & GST)	reports:read_sales, reports:read_gst	✓	✓	✗	✗	✗	✗
+GET /api/reports (gross profit / valuation cost)	reports:read_profit	✓	✓	✗	✗	✗	✗
+Additional Security Mandates:
+CASHIER cannot receive purchase_price inside POS / GET /api/products / GET /api/orders items_json (set purchase_price omitted or masked when caller lacks products:read_cost — verify legacy POS.tsx/InvoiceModal.tsx handles 0 or omitted cleanly!).
+OWNER protection: No API may demote, deactivate, or delete the last active OWNER (enforced with SELECT id FROM shops WHERE id = $1 FOR UPDATE).
+Tenant isolation: Mandatory withShopContext(shopId, fn) repository layer (ESLint rule banning raw prisma.<tenantModel> outside repositories) + composite FKs + cross-tenant read/write integration test suite.
+RLS Hardening: Elevated to a mandatory production-cutover gate (Section 11 & Section 12 — NOT optional!).
+3. Table-by-Table Architecture Review (All 24 Baseline Tables + Proposed Deltas)
+
+All 24 tables from NEW_BACKEND_DATABASE_DESIGN.md were reviewed individually.
+
+#	Table	Keys & FKs Status	Missing Constraints / Indexes / Contradictions	Recommended Fix
+1	users	UUID PK preserves Supabase UUIDs. Good.	Redundant UNIQUE (lower(email)) alongside CHECK (email = lower(email)) (L134); dual password source of truth (users.password_hash vs auth_identities 'password'); no CHECK (email <> '').	Use plain UNIQUE (email) + CHECK (email = lower(email) AND email <> ''). Confirm users.password_hash as single source of truth (D-20).
+2	auth_identities	UUID PK, FK user_id CASCADE, UNIQUE (provider, provider_subject) & (user_id, provider).	No CHECK (provider IN ('password','google')); 'password' provider_subject set to "normalized email" drifts on email change; no provider_email lowercase check or OAuth email_verified flag.	Add provider CHECK; use immutable user_id::text as provider_subject for 'password' (D-20); add provider_email_verified BOOLEAN.
+3	sessions	UUID PK, FKs user_id, active_shop_id, replaced_by_id.	active_shop_id FK doesn't verify active shop membership (cannot FK partial unique index on staff_members); replaced_by_id can self-reference or point across users; no CHECK (expires_at > created_at) or hex SHA-256 regex; no partial index WHERE revoked_at IS NULL.	Add CHECK (replaced_by_id IS DISTINCT FROM id), expires_at > created_at, refresh_token_hash ~ '^[0-9a-f]{64}$', partial active index; enforce active membership check on every request/refresh + revoke on deactivate.
+4	auth_verification_tokens	Defective — non-composite staff_member_id FK; 3 nullable independent FKs.	Cross-tenant (shop_id, staff_member_id) mismatch; missing purpose ownership CHECK, email lowercase, expires_at > created_at, token_hash regex, revoked_at, active-token partial unique index.	Full fix detailed in Section 2.4.
+5	roles	Contradiction — global code PK, no shop_id.	Contradicts OPEN_DATABASE_DECISIONS.md:53 custom-roles claim.	Recommend Option B (enum/CHECK + TS matrix) for v1 (Section 2.1).
+6	permissions	code PK.	Tied to D-03; unnecessary if Option B chosen.	Remove in v1 if Option B approved.
+7	role_permissions	Composite PK (role_code, permission_code).	Tied to D-03; no shop_id for custom roles.	Remove in v1 if Option B approved.
+8	shops	INT IDENTITY PK, FK owner_user_id RESTRICT, partial UNIQUE (provisioning_key).	state_code ~ '^[0-9]{2}$' accepts '00'/'99'; gstin regex lacks mod-36 checksum & state_code prefix match; invoice_prefix lacks char/length check relative to 16-char GST limit; redundant owner_email if used for auth; duplicate index if UNIQUE (owner_user_id) added; fiscal_year_start_month (1–12) vs fixed GST FY (4).	Add CHECK (owner_email = lower(owner_email)), FK state_code -> gst_state_codes(code) (D-31, Sec. 2.10B), invoice_prefix ~ '^[A-Z0-9/-]{1,8}$', currency = 'INR' (or ~ '^[A-Z]{3}$'), and warn on >16-char formatted invoice numbers. Never use owner_email for auth.
+9	staff_members	INT IDENTITY PK, UNIQUE (shop_id, id), partial UNIQUE (shop_id, user_id).	Redundant UNIQUE (shop_id, lower(email)) with CHECK (email = lower(email)); last-OWNER trigger race under READ COMMITTED unless shops row locked FOR UPDATE; nothing enforces shops.owner_user_id stays an active OWNER; 'INVITED' incompatible with Settings.tsx:422.	Simplify to UNIQUE (shop_id, email). Lock shops row FOR UPDATE inside last-OWNER guard trigger/TX. Block 'INVITED' activation via PATCH (D-26).
+10	document_sequences	Composite PK (shop_id, doc_type, period_key). Good.	Missing CHECK (doc_type IN ('INVOICE','ADJUSTMENT','CREDIT_NOTE')). Hot-row lock contention note absent (acceptable for SMB retail; flag in docs).	Add doc_type CHECK; note padStart(4, '0') doesn't truncate above 9999 (check 16-char GST cap!).
+11	idempotency_keys	BIGSERIAL PK, UNIQUE (shop_id, endpoint, method, idempotency_key).	High: status_code/response_body are NOT NULL with no state (IN_PROGRESS/COMPLETED), breaking single-TX insert-first concurrency reservation; missing request_hash hex regex, status_code range check; dual storage vs entity idempotency_key columns unclear post-TTL.	Add state VARCHAR(16) NOT NULL CHECK (state IN ('IN_PROGRESS','COMPLETED')), nullable status_code/response_body while IN_PROGRESS (CHECK enforces non-null on COMPLETED), and updated_at — single-TX architecture (Sec. 2.7, D-24; no stale-lock reaper needed for pure DB TX). Post-TTL entity UNIQUE returns 409.
+12	units	code PK.	Missing CHECK (dimension IN ('COUNT','MASS','VOLUME','LENGTH')), CHECK (code = lower(code)), CHECK (allows_fractional OR default_step = trunc(default_step)). Child tables order_items, supplier_purchase_items, stock_movements omit FK to units(code)!	Add missing CHECKs and add REFERENCES units(code) ON DELETE RESTRICT on all 3 child tables. Resolve g/ml/cm in D-04.
+13	products	INT IDENTITY PK, UNIQUE (shop_id, id), UNIQUE (shop_id, sku), partial UNIQUE (shop_id, barcode), version.	Missing CHECK (sku = upper(sku) AND sku <> ''); ambiguous allow_fractional_override (L214); global SKU/barcode uniqueness blocks re-creating archived SKUs unless restore workflow exists (D-23); min_qty_step vs max_decimals app-only; hsn_code unvalidated; version not sent by legacy ProductFormModal.tsx.	Add sku CHECK, remove allow_fractional_override for v1, ship POST /api/products/:id/restore + CONFLICT_ARCHIVED_PRODUCT (Sec. 2.9, D-23), make version optional in legacy PUT (D-30), validate min_qty_step decimal scale in Zod.
+14	customers	INT IDENTITY PK, UNIQUE (shop_id, id).	Missing gstin regex CHECK (unlike shops); state_code regex lacks gst_state_codes FK; missing INDEX (shop_id, is_active, name); outstanding_balance >= 0 blocks advances/credit balances (D-22).	Add gstin regex CHECK, FK state_code -> gst_state_codes(code) (D-31), and INDEX (shop_id, is_active, name). Keep >= 0 and apply Sec. 2.6 conservation math (D-22).
+15	orders	INT IDENTITY PK, UNIQUE (shop_id, id), UNIQUE (shop_id, invoice_number), PG15+ SET NULL (customer_id).	Missing algebraic CHECKs (discount_amount = item_discount_total + bill_discount_amount, grand_total = taxable_amount + tax_amount + round_off_amount); missing tax_regime & utgst_amount (Sec. 2.10); place_of_supply_state_code lacks gst_state_codes FK; no PARTIALLY_RETURNED status or returned_amount summary (D-21); amount_paid <= grand_total blocks advances (D-22); missing cancelled_at/cancelled_reason; round_off_amount oversized (±999.99).	Add tax_regime, utgst_amount, gst_state_codes FK, algebraic CHECKs (including cgst+sgst+utgst+igst = tax_amount), cancelled_at/cancelled_reason, cap round_off_amount ([-1.00, 1.00] in Zod), resolve PARTIALLY_RETURNED + net revenue (D-21), and Zod allowlist for payment_method (D-28).
+16	order_items	BIGSERIAL PK, composite FKs (shop_id, order_id) CASCADE & (shop_id, product_id) SET NULL.	Missing unit_code REFERENCES units(code) ON DELETE RESTRICT; missing utgst_rate / utgst_amount; missing CHECK (pricing_mode IN ('MRP','EXCLUSIVE')), non-negative amount CHECKs, line_total = taxable_amount + tax_amount, cgst_rate + sgst_rate + utgst_rate + igst_rate = gst_rate, regime mutual-exclusion; DECIMAL(5,2) truncates 0.125% (0.25%/2)!	Add missing FK, utgst_rate/utgst_amount, & CHECKs; upgrade rate columns to DECIMAL(6,3); add UNIQUE (shop_id, id, order_id) to support safe order_return_items FK!
+17	order_returns	BIGSERIAL PK, composite FK (shop_id, order_id) RESTRICT, UNIQUE (shop_id, credit_note_number).	Missing CHECK (refund_amount >= 0); missing GST breakdown (refund_taxable, refund_cgst, refund_sgst, refund_utgst, refund_igst, refund_tax); missing return_type (`'RETURN'	'CANCELLATION'); **mutablerefund_status/refund_method must NOT live here if append-only trigger applies (D-27, Sec. 2.8)!** MissingINDEX (shop_id, order_id),INDEX (shop_id, created_at DESC); noUNIQUE (shop_id, id, order_id)`.
+18	order_return_items	BIGSERIAL PK, composite FKs to order_returns and order_items.	High: Cross-order mismatch! Return for Order #10 can reference an order_item belonging to Order #20 in the same shop. Missing cgst_amount/sgst_amount/utgst_amount/igst_amount, non-negative CHECKs, refund_line_total = refund_taxable + refund_tax, indexes (shop_id, return_id) & (shop_id, order_item_id).	Add order_id INT NOT NULL with composite FKs (shop_id, return_id, order_id) and (shop_id, order_item_id, order_id)! Add GST+UTGST split columns, CHECKs, indexes, and append-only trigger (ON DELETE RESTRICT).
+19	customer_payments	INT IDENTITY PK, composite FKs (shop_id, customer_id) RESTRICT & (shop_id, order_id) SET NULL.	Missing return_id FK linking 'REFUND' rows to order_returns! Cross-customer mismatch (Payment for Customer A can link to Customer B's order). Ambiguous 'ADJUSTMENT' direction when amount > 0. Missing reverses_payment_id self-FK for event reversals; no append-only immutability trigger.	Add nullable return_id BIGINT + composite FK (shop_id, return_id) -> order_returns(shop_id, id) RESTRICT; add nullable reverses_payment_id INT self-FK (RESTRICT); split 'ADJUSTMENT' -> `'ADJUSTMENT_DEBIT'
+20	suppliers	INT IDENTITY PK, UNIQUE (shop_id, id).	Inconsistent vs customers: missing gstin regex CHECK, state_code FK to gst_state_codes, INDEX (shop_id, phone), and partial INDEX (shop_id, outstanding_payable) WHERE outstanding_payable > 0.	Mirror customers constraints, gst_state_codes FK, and indexes on suppliers.
+21	supplier_purchases	INT IDENTITY PK, UNIQUE (shop_id, id), UNIQUE (shop_id, supplier_id, bill_number).	Missing GST/UTGST/ITC columns (taxable_amount, cgst_amount, sgst_amount, utgst_amount, igst_amount, tax_regime, place_of_supply_state_code); missing discount_amount/round_off_amount; missing `status ('ACTIVE'	'CANCELLED'); missingsubtotal/tax >= 0CHECK&INDEX (shop_id, payment_status)`.
+22	supplier_purchase_items	BIGSERIAL PK, composite FKs (shop_id, purchase_id) CASCADE & (shop_id, product_id) SET NULL.	Missing unit_code REFERENCES units(code) ON DELETE RESTRICT; missing CHECK (gst_rate IS NULL OR gst_rate BETWEEN 0 AND 100) & line_total >= 0; ON DELETE CASCADE risks silent ledger loss if misused; missing hsn_code/taxable_amount/tax_amount if ITC line tracking needed.	Add unit_code FK, CHECKs, switch parent FK to ON DELETE RESTRICT (soft-cancel purchases instead of deleting), decide ITC columns in D-29.
+23	supplier_payments	INT IDENTITY PK, composite FKs (shop_id, supplier_id) RESTRICT & (shop_id, purchase_id) SET NULL.	Missing CHECK (direction IN (...)) (omitted at L308, present on customer_payments at L280!); cross-supplier mismatch (Payment for Supplier A can link to Supplier B's purchase); ambiguous 'ADJUSTMENT' direction; missing reverses_payment_id self-FK; no append-only trigger.	Add direction CHECK (with debit/credit/reversal split D-28); add nullable reverses_payment_id self-FK; replace purchase_id FK with composite (shop_id, purchase_id, supplier_id) -> supplier_purchases(shop_id, id, supplier_id) ON DELETE RESTRICT; add append-only trigger (Sec. 2.8, D-27).
+24	stock_movements	BIGINT IDENTITY PK, composite FK (shop_id, product_id) SET NULL, append-only trigger.	High: ON DELETE SET NULL on staff_user_id and (shop_id, product_id) fires BEFORE UPDATE immutability trigger and crashes! Missing 'opening_reconciliation' / 'reconciliation' (D-14); missing CHECKs on movement_type & reference_type; missing unit_code REFERENCES units(code) ON DELETE RESTRICT.	Change both FKs to ON DELETE RESTRICT (D-27, soft-delete users/products only); add 'opening_reconciliation' & 'reconciliation'; add CHECKs & unit_code FK (Section 2.3).
+Proposed Fresh-DDL Table Count Delta Summary [PROPOSED — Awaiting Sign-Off]
+Adjustment	Delta	Table(s)
+Baseline Phase 1 Design (NEW_BACKEND_DATABASE_DESIGN.md)	24	All 24 baseline tables
+Remove global RBAC tables (if D-03 Option B approved)	−3	roles, permissions, role_permissions
+Add Indian GST state/UT/special/retired master (D-31, Sec. 2.10B)	+1	gst_state_codes
+Add mutable refund-processing workflow table (D-27, Sec. 2.8)	+1	return_refund_settlements
+Proposed Lean v1 Fresh-DDL Total	23	(24 if customer_credits wallet added in D-22 Option 2; 26 if tenant-aware DB RBAC D-03 Option A-Fixed chosen; Phase 4 migration may add optional legacy_stock_movements_archive only if D-01 finds corrupt per-row stock rows.)
+4. Contradictions, Missing Constraints & Implementation Risks Summary
+
+Beyond the per-table review, five cross-cutting architectural risks deserve callout:
+
+Dual idempotency_key Storage Semantics: Storing idempotency_key both in idempotency_keys (24–72h TTL) and on 6 entity tables (permanent) is actually good defense-in-depth, provided Phase 2 handles late retries after TTL expiry gracefully: hitting the entity UNIQUE constraint must return 409 Conflict (or look up the existing entity), never an unhandled 500.
+Last-OWNER Concurrency Race: Without SELECT id FROM shops WHERE id = ... FOR UPDATE, two concurrent requests removing/demoting the last 2 active OWNERs under READ COMMITTED both see count = 2, commit, and leave a shop ownerless!
+ON DELETE SET NULL vs Immutability Triggers: Any table with a BEFORE UPDATE immutability trigger cannot have ON DELETE SET NULL FKs pointing away from it — PostgreSQL runs the FK nullification as an UPDATE, triggering an exception. Always pair immutable ledgers with ON DELETE RESTRICT + soft deletes (is_active = false).
+Inconsistent gstin / state_code / email Validation Across Tables: shops checks gstin + state_code, customers checks state_code only, suppliers checks neither; users and staff_members carry redundant UNIQUE (lower(email)) functional indexes despite CHECK (email = lower(email)) (which lets Prisma use native @@unique).
+No Database-Enforced Check for Integer-Only Units (pcs/box/pack/dozen): Acceptable to enforce in Zod + service layer (as designed in Design Section 6.2), provided a single shared assertValidUnitQty(unit, qty) helper is called in every write path (products, orders, order_returns, supplier_purchases, stock_movements).
+5. Frontend & API Response Compatibility Matrix
+
+The existing React frontend (dukaanos/src) makes zero direct Supabase DB queries — everything goes through apiFetch() against /api/*. [VERIFIED] However, the Phase 1 database schema uses different names, casing, and types than the frontend expects. Fastify DTO mappers must translate every item below to avoid a frontend rebuild:
+
+Surface / Field	Proposed DB Value (NEW_BACKEND_DATABASE_DESIGN.md)	Existing Frontend Expectation [VERIFIED]	Source Evidence	Required Fastify DTO / Compatibility Handling
+StaffMember.role	'OWNER' | 'MANAGER' | 'CASHIER' | 'INVENTORY_CLERK'	'Owner' | 'Manager' | 'Cashier' | 'Inventory Clerk'	src/types/index.ts:150, Settings.tsx:419,425,492-494	Bidirectional role casing mapper on GET/POST/PATCH /api/settings.
+StaffMember.status	'INVITED' | 'ACTIVE' | 'INACTIVE'	'active' | 'inactive'	src/types/index.ts:151, Settings.tsx:96,422,431	Lowercase mapper; Trap: 'INVITED' renders a rose badge + 'Activate' button! Block PATCH activation of 'INVITED' rows (409) until invite accepted (D-26).
+Order.status	'PENDING' | 'COMPLETED' | 'CANCELLED' | 'RETURNED' (no 'PARTIALLY_RETURNED')	Lowercase 'pending' | 'completed' | 'cancelled' | 'returned'	src/types/index.ts:65, Orders.tsx:27,149,299	Lowercase mapper. Keep 'completed' on legacy response if partially returned (and expose returned_amount/has_returns) until UI adds 'partially_returned' badge (D-21).
+Order.payment_status & SupplierPurchase.payment_status	'PAID' | 'PARTIAL' | 'UNPAID' | 'REFUNDED'	Lowercase 'paid' | 'partial' | 'unpaid' | 'refunded'	src/types/index.ts:66,127, Orders.tsx:135,192-195, Suppliers.tsx:417	Lowercase mapper on all order, report, and purchase responses.
+OrderItem.pricing_mode	'MRP' | 'EXCLUSIVE'	'mrp' | 'exclusive'	src/types/index.ts:49, InvoiceModal.tsx:23	Lowercase mapper when projecting order_items into items_json.
+Product.unit	unit_code	unit	src/types/index.ts:30, Dashboard.tsx:253, POS.tsx:129,626	Map unit_code -> unit in JSON response (accept unit or unit_code in writes). Note ProductFormModal.tsx:15 only lists 7 units (no g, ml, cm yet).
+Order.items_json	Normalized order_items table	items_json: OrderItem[] (15 keys)	src/types/index.ts:40-56, api/orders.js:181-197, InvoiceModal.tsx:164, invoicePdf.ts:99	Re-project order_items ordered by line_number ASC into items_json with all 15 keys (mapping unit_code -> unit).
+DECIMAL JSON type	Prisma Decimal (serializes as JSON string "125.00")	JS number (.toFixed(), === 0, arithmetic)	Dashboard.tsx:253, POS.tsx:589, StockHistory.tsx:428	Convert bounded Decimal -> Number(val.toString()) in legacy /api/* DTO mapper (D-25). Never leak raw Prisma Decimal objects!
+StockMovement.movement_type	8 legacy lowercase + new 'opening_reconciliation'	8 lowercase types in TYPE_META; unknown falls back safely to neutral badge	StockHistory.tsx:45-55,424-427, ProductStockHistoryModal.tsx:162-163	Keep lowercase; safe fallback prevents crashes. Add filter option in a later minimal UI tweak.
+Reports.tsx GST summary	Separate cgst_amount, sgst_amount, utgst_amount, igst_amount	Expects { rate, taxable_value, cgst, sgst, total_tax } and prints totalTaxCollected / 2	Reports.tsx:37,257,393-395	Return accurate cgst, sgst, total_tax + additive utgst and igst fields. Do not divide IGST/UTGST into SGST. Minor Reports.tsx follow-up needed when UT/inter-state sales exist.
+Product fractional & low_stock_threshold inputs	DECIMAL(12,3), low_stock_threshold = 0 valid	ProductFormModal.tsx:367-368 and AdjustStockModal.tsx:78 use parseInt and || 10	ProductFormModal.tsx:367-368, AdjustStockModal.tsx:78	Backend accepts integer & fractional decimal strings/numbers and respects low_stock_threshold = 0 (fixes api/products.js:172,278). Fractional input UX needs a small future UI tweak, not a DB change.
+Product archived restore & conflicts	Global unique (shop_id, sku) & non-empty (shop_id, barcode)	Legacy UI has no archived filter or restore button	Inventory.tsx:218	Phase 2 ships ?includeArchived=true, CONFLICT_ARCHIVED_PRODUCT 409, and POST /api/products/:id/restore (Sec. 2.9); default list stays active-only so legacy UI works unchanged.
+Product.version on PUT /api/products	Optimistic lock version column	Frontend omits version and sends stock_quantity	ProductFormModal.tsx:361-373	Make version optional for legacy calls; enforce D-30 (never blind-overwrite concurrent sales).
+payment_method values	VARCHAR(32)	POS: Cash/UPI/Card/Credit; Orders/Customers: UPI/Cash/Card/Bank Transfer; Suppliers: NEFT/RTGS/UPI/Cash/Cheque	src/types/index.ts:67, Orders.tsx:391-394, Customers.tsx:487-490, Suppliers.tsx:706-709	Keep exact display strings in per-endpoint Zod allowlists (D-28).
+DELETE /api/orders	Soft-cancel only (no hard delete)	Not called anywhere in src/ (only customers, settings, products, suppliers issue DELETE)	rg "method: 'DELETE'" src/	Safely return 405 Method Not Allowed directing callers to Cancel/Return!
+shops.state	state + state_code FK -> gst_state_codes	Settings.tsx:8-13 lists 22 entries (21 states + Delhi; omits 7 states + 7 UTs)	Settings.tsx:8-13	Backend derives state_code from gst_state_codes (36 active codes; Sec. 2.10B) and returns state cleanly; small UI dropdown update later (D-31).
+Auth transport	HttpOnly refresh cookie + 15m JWT access token	Authorization: Bearer <supabase_token>	src/lib/api.ts (prior audit)	Requires a thin auth-client adapter swap in api.ts/AuthContext.tsx/Login.tsx during Phase 3 (zero visual redesign).
+Hardcoded frontend caps	True SQL pagination	limit=200 (POS/StockHistory/Suppliers/ProductFormModal/ProductStockHistoryModal), limit=50 (barcode search)	POS.tsx:88, Inventory.tsx:138, StockHistory.tsx:99, Suppliers.tsx:93	Backend supports arbitrary page/limit cleanly and removes PostgREST 1,000-row silent truncation.
+6. Transaction Workflow Verification Matrix
+
+Reviewing NEW_BACKEND_DATABASE_DESIGN.md Section 7.2 against the 7 mandatory business workflows plus 4 missing ancillary workflows:
+
+Workflow	Phase 1 Coverage	Gaps / Edge Cases Found	Required Phase 2 Transaction Spec [PROPOSED]
+1. Checkout (POST /api/orders)	Covered (L389)	(a) Single-TX idempotency reservation missing (D-24, Sec. 2.7); (b) missing combined line_gross/grand_total <= ₹100 Cr check (D-25, Sec. 2.5); (c) missing tax_regime/UTGST determination (Sec. 2.10); (d) missing unit_code & is_active = true checks; (e) payment_method = 'Credit' requires non-null customer_id; (f) status = 'cancelled' at creation rejected (400); (g) amount_paid > grand_total rejected (D-22).	Single TX: insert-first idempotency_keys (IN_PROGRESS) -> aggregate duplicate product_id -> lock products id ASC FOR UPDATE -> check is_active, prices, GST/tax_regime, qty precision, stock, combined decimal.js limits -> lock/check customers (is_active, shop_id) -> bump document_sequences (INVOICE) -> insert orders + order_items (incl. utgst_*) -> decrement stock + insert stock_movements strictly -> update customers + insert customer_payments (PAYMENT) if amount_paid > 0 -> update idempotency_keys COMPLETED.
+2. Order Cancellation (PUT /api/orders status='cancelled')	Merged with Return (L390) — underspecified	(a) Conservation-of-money trap (Sec. 2.6): subtracting only unpaidPortion after an unallocated account payment silently loses money or crashes CHECK (outstanding_balance >= 0)! (b) Must guard against cancelling after partial return (restore only qty - returned_qty!); (c) record immutable cancellation credit-note header (order_returns) + mutable return_refund_settlements (D-27, Sec. 2.8); (d) guard double-cancel (409).	Single TX: reserve idempotency -> lock orders FOR UPDATE -> reject terminal (cancelled/returned) or mixed status + record_payment (409/400) -> lock order_items (id ASC) -> compute remaining qty - returned_qty -> lock products (id ASC) -> restore remaining stock + insert stock_movements (cancellation_reversal) -> apply Sec. 2.6 conservation formula (balance_offset = min(bal, reversed_val), excess_refund_due = reversed_val - balance_offset) -> insert immutable order_returns (if required per G-05) + return_refund_settlements (+ customer_payments REFUND if paid synchronously) -> update orders.status/cancelled_at -> complete idempotency.
+3. Partial Returns (POST /api/orders/:id/returns or PUT)	Merged with Cancel (L390) — underspecified	(a) Cross-order item mismatch if order_return_items lacks order_id FK; (b) orders.status ambiguity (D-21); (c) Residual batch rounding (Sec. 2.6 Scenario B): final batch must reconcile to exact paisa across total, taxable, cgst, sgst, utgst, igst; (d) restock_items = false (damaged) must NOT increment sellable stock; (e) mutable refund status belongs in return_refund_settlements, NOT order_returns (D-27).	Single TX: reserve idempotency -> lock orders FOR UPDATE -> reject CANCELLED/RETURNED -> lock targeted order_items (id ASC) -> verify returned_qty + qty_returned <= qty & unit precision -> apply residual rounding cap -> bump document_sequences (CREDIT_NOTE) -> insert immutable order_returns + order_return_items (with CGST/SGST/UTGST/IGST) -> increment order_items.returned_qty -> if restock_items, lock products (id ASC), increment stock & insert stock_movements (customer_return) -> apply Sec. 2.6 balance offset + return_refund_settlements (+ customer_payments REFUND if synchronous payout) -> if all lines returned, set orders.status = 'RETURNED' -> complete idempotency.
+4. Customer Payments (PUT /api/orders record_payment & POST /api/customers?action=payment)	Covered (L391) — partial	(a) Reject payments on CANCELLED/RETURNED orders (409); (b) verify order.customer_id === customer_id; (c) unallocated payment (order_id=NULL) must NOT mutate any order's amount_paid (Sec. 2.6); (d) enforce 0 < amount <= remaining and amount <= cust.outstanding_balance (D-22).	Single TX: reserve idempotency -> lock orders (if linked; verify non-terminal & shop_id & customer_id match) -> lock customers FOR UPDATE (is_active) -> validate caps (D-22, D-25) -> insert immutable customer_payments (PAYMENT) -> update orders.amount_paid/payment_status (only if order_id linked) -> decrement customers.outstanding_balance -> complete idempotency.
+5. Supplier Purchases (POST /api/suppliers?action=purchase)	Merged with Payment (L393) — incomplete	(a) Missing single-TX idempotency & D-25 combined limit; (b) UNIQUE (shop_id, supplier_id, bill_number) -> map 23505 to 409; (c) multi-line restock via supplier_purchase_items; (d) unit_code check; (e) amount_paid <= total_amount; (f) use requested payment_method (fix api/suppliers.js:121 hardcoded 'NEFT/RTGS').	Single TX: reserve idempotency -> lock suppliers FOR UPDATE (is_active) -> validate bill_number uniqueness, amount_paid <= total_amount, D-25 limits, line items & unit_code -> lock restocked products (id ASC) FOR UPDATE -> insert supplier_purchases + supplier_purchase_items -> update suppliers.total_purchased/outstanding_payable -> if amount_paid > 0, insert immutable supplier_payments (purchase_id set, real payment_method) -> increment stock + insert stock_movements (purchase) strictly -> complete idempotency.
+6. Supplier Payments (POST /api/suppliers?action=payment)	Missing dedicated row (merged into L393!)	Standalone vendor settlement was not traced: missing idempotency, amount <= outstanding_payable / purchase remaining guard, supplier_purchases.payment_status recalculation when purchase_id supplied, cross-supplier check.	Single TX: reserve idempotency -> lock suppliers FOR UPDATE -> if purchase_id supplied, lock supplier_purchases (id ASC), verify supplier_id matches & status = 'ACTIVE' & amount <= total_amount - amount_paid, update amount_paid/payment_status -> validate amount <= outstanding_payable -> insert immutable supplier_payments (PAYMENT) -> decrement suppliers.outstanding_payable -> complete idempotency.
+7. Stock Adjustments (POST /api/stock-movements)	Covered (L392)	Missing reason_code -> allowedDirections check (api/stock-movements.js:181-191), is_active check, D-25 stock max check, single-TX idempotency (D-24).	Single TX: reserve idempotency -> validate reason_code/direction -> lock products FOR UPDATE (is_active) -> validate unit_code decimal scale, >= 0 & <= 9,999,999.999 -> bump document_sequences (ADJUSTMENT) -> update stock -> insert immutable stock_movements strictly -> complete idempotency.
+8. (Missing) Product Create / Edit / Soft-Archive / Restore	Omitted from Section 7.2	Opening stock stock_movements not atomic (api/products.js:190-196); unit_code edit (D-18); lost-sale overwrite (D-30); missing archived restore workflow (D-23, Sec. 2.9).	Wrap POST + opening stock_movements in one TX; PUT locks row & enforces D-18/D-30; DELETE sets is_active = false; POST /:id/restore locks archived row, verifies is_active = false & units.is_active, preserves stock_quantity/unit_code, returns is_active = true.
+9. (Missing) Customer / Supplier Soft-Delete	Omitted from Section 7.2	Legacy api/customers.js:173-174 hard-deletes customer_payments then customers!	Set is_active = false inside TX (optionally warn/block if outstanding_balance > 0 or outstanding_payable > 0!). Never hard-delete ledger records.
+10. (Missing) Staff Invite / Accept / Deactivate / Remove	Omitted from Section 7.2	No TX spec for token superseding, last-OWNER shops row lock, or revoking active sessions on deactivate/remove!	Lock shops FOR UPDATE for role/status/delete -> enforce last active OWNER -> revoke sessions WHERE user_id = $u AND active_shop_id = $s -> revoke unused STAFF_INVITE tokens -> soft-deactivate (INACTIVE).
+11. (Missing) Auth Register / Login / Refresh Rotation	Mentioned briefly in Sec. 8	Token-family reuse detection not specified.	Single TX for register (users + auth_identities + shops + staff_members OWNER + provisioning_key). On refresh: lock sessions row FOR UPDATE; if revoked_at IS NOT NULL, revoke entire token_family_id and return 401!
+7. GST & Accounting Assumptions Requiring Professional Verification
+
+IMPORTANT
+
+The items below are software engineering design assumptions, NOT legal or tax advice. Verify every item with a qualified Indian Chartered Accountant (CA) or GST practitioner before enabling production GST billing or migrating live tax records.
+
+#	Area	Assumption in Phase 1 Design	Why CA / Tax Verification Is Required
+G-01	Invoice Numbering & Reset (D-05)	fiscal_year_start_month = 4 (Apr–Mar); sequence resets annually (INV/26-27/0001).	Confirm CGST Rule 46(b) requirements: 16-character maximum, allowed characters (/ and - only), consecutive uniqueness per FY, and whether migrating shops mid-FY should retain old series or start a new series prefix.
+G-02	Odd-Paisa CGST/SGST/UTGST Split	cgst = ROUND_HALF_UP(tax / 2, 2), sgst or utgst = tax - cgst (Design L379).	Guarantees `cgst + (sgst
+G-03	Place of Supply, UTGST & State-Code Master (D-08, D-31)	gst_state_codes assigns SGST (28 states + 3 UTs w/ legislature: 01, 07, 34), UTGST (5 UTs w/o legislature: 04, 26, 31, 35, 38), RETIRED (25, 28), SPECIAL (97, 99); orders.tax_regime avoids assuming code equality alone (Sec. 2.10).	Verify IGST Act Sections 7, 10, 12 and UTGST Act 2017: over-the-counter vs bill-to/ship-to supplies, unregistered inter-state recipients, SEZ same-state zero-rated/IGST supplies, exports, RCM, official GSTN/NIC e-Invoice/e-Way Bill interpretations of 96, 97, and 99 (OTHER COUNTRY in NIC e-Way Bill vs CENTRE JURISDICTION/OIDAR in GSTIN guides!), and 25/28 migration transitions.
+G-04	MRP Back-Calculation & Bill Discount Allocation	taxable = netAfterBillDisc / (1 + rate/100) (Design L382, legacy orders.js:170).	Verify CGST Act Section 15(3): proportional post-line bill discounts reduce taxable value only when pre-agreed / shown on invoice at time of supply; post-supply discounts require Tax Credit Notes under Section 34 with specific conditions.
+G-05	Returns & Cancellations Documentation (D-07, D-21)	Partial returns issue credit_note_number via immutable order_returns; cancellations flip orders.status = 'CANCELLED'.	Confirm when a voided invoice can be cancelled (same day / before GSTR-1 filing) vs requiring a formal GST Tax Credit Note (Sec. 34, FY/time-limit rules, mandatory reference to original invoice number & date, GSTIN, reason). Also verify GSTR-1 Table 9B reporting for CGST/SGST/UTGST/IGST.
+G-06	GST Slabs, 0.25% / 3% & Cess (D-08)	Slabs [0, 5, 12, 18, 28] cited as standard; Cess omitted.	Confirm current effective Indian GST rates (including any 2025–2026 GST Council rate changes!), special rates (0.25%, 1.5%, 3%), exempt vs nil-rated vs non-GST distinctions, and whether any DukaanOS merchants sell Compensation Cess goods.
+G-07	Statutory Record Retention (D-17)	Prior doc cited "minimum 6 years (72 months) from annual return filing date."	Verify exact CGST Act Section 36 period (72 months from due date of furnishing annual return, extended further if subject to appeal/revision/investigation) and Income Tax Act / state record-keeping requirements.
+G-08	Invoice Round-Off (D-13)	Optional nearest-₹1 rounding (round_off_amount).	Verify round-off treatment under CGST Act Section 170 (rounding off tax, interest, penalty, refund to nearest rupee) vs invoice grand-total commercial rounding and GSTR-1 inv_val reconciliation.
+G-09	HSN Digit Requirements	hsn_code VARCHAR(16) optional/unvalidated.	Verify mandatory 4-digit vs 6-digit HSN/SAC reporting thresholds by Aggregate Annual Turnover (AATO) for B2B vs B2C invoices.
+G-10	Supplier Purchases, ITC, Customer Advances & Refund Accounting (D-22, D-29)	Optional nullable supplier_purchases ITC+UTGST fields; v1 rejects advances; excess return refunds become return_refund_settlements.	Confirm whether merchants expect ITC eligibility / GSTR-2B reconciliation, GST treatment of advances (goods vs services), and account-offset vs cash-refund policy (Sec. 2.6 Scenario G) when cancelling a partially paid order with another open bill!
+8. Separation: Fresh-Backend v1 Decisions vs Migration-Only Blockers
+Bucket	Decision IDs	Why It Sits Here
+Part A — Fresh-Backend v1 Decisions (must be formally signed off before freezing Phase 2 DDL)	D-02, D-03, D-04, D-05, D-06, D-07, D-08, D-10, D-12, D-13, D-15, D-17, D-18, D-19–D-31 (plus schema prep part of D-14: adding 'opening_reconciliation' + 'reconciliation' enum values)	Define the greenfield PostgreSQL tables, constraints, auth rules, unit rules, and Fastify API contracts. Zero dependency on Supabase production data.
+Part B — Migration-Only Decisions & Blockers (block Phase 4 ETL/cutover only — do NOT block Phase 2!)	D-01, D-09, D-14 (data remediation execution)	Depend strictly on pg_dump --schema-only, read-only health SQL against production Supabase, and whether auth.users password hash export is available.
+Part C — Post-v1 Deferred Enhancements (explicitly out of scope for Phase 2 unless promoted at sign-off)	D-11 (WAC auto-costing), D-16 (explicit multi-unit conversions), custom per-shop RBAC (D-03 Option A-Fixed), bill-by-bill FIFO allocations (D-10 Option B), customer advances/store-credit wallet (D-22 Option 2), full ITC/GSTR-2B engine (D-29 alt)	Valuable later, but deferring them prevents scope creep and protects cutover stability.
+9. Recommended v1 Architecture Decisions (Awaiting Sign-Off)
+
+Status: [PROPOSED] — None of the items below are approved until formally signed off in Section 12. Full option tables and trade-offs live in OPEN_DATABASE_DECISIONS.md.
+
+Multi-shop ownership (D-02): UNIQUE (owner_user_id) — 1 owned shop per user in v1; multi-shop staff membership supported via staff_members.
+RBAC (D-03): Option B — role_code enum/CHECK (OWNER, MANAGER, CASHIER, INVENTORY_CLERK) + versioned static TypeScript permission matrix (Sec. 2.11), dropping roles/permissions/role_permissions.
+Units & Archived Restore (D-04, D-18, D-23): Retain dozen; pcs/box/pack/dozen/g/ml/cm = max_decimals = 0; kg/ltr/mtr = max_decimals = 3; block unit_code changes after first transaction (409); remove allow_fractional_override; add FK -> units(code) on all ledger/item tables; keep sku/non-empty barcode globally unique AND ship POST /api/products/:id/restore + CONFLICT_ARCHIVED_PRODUCT + ?includeArchived=true in Phase 2 (Sec. 2.9).
+Invoice numbering (D-05): Per-shop invoice_period_mode ('FISCAL_YEAR' default for new shops with Apr–Mar FY; 'CALENDAR_YEAR' available for continuity), enforcing 16-char GST warning (CA check G-01).
+Tenant isolation & Mandatory RLS Gate (D-06): Mandatory withShopContext repository scoping (ESLint-enforced) + composite FKs + CI cross-tenant read/write test suite in Phase 2, AND PostgreSQL RLS (app_runtime NOBYPASSRLS role + FORCE RLS + set_config(..., true)) as a mandatory production-cutover gate (Sec. 2.2).
+Partial returns & Refund Lifecycle (D-07, D-21, D-27): Keep order_returns + order_return_items (with composite order_id FK & CGST/SGST/UTGST/IGST columns) 100% immutable (trigger + ON DELETE RESTRICT); track mutable payout status in separate return_refund_settlements table (Sec. 2.8); keep orders.status legacy-compatible ('completed' + returned_amount); compute reports strictly net of returns.
+GST, UTGST, State-Code Master & Pricing (D-08, D-12, D-13, D-31): Upgrade GST rate columns to DECIMAL(6,3); add utgst_rate/utgst_amount & orders.tax_regime (Sec. 2.10A); add gst_state_codes master separating 36 active codes, retired 25/28, and special 97/99 (Sec. 2.10B, (CA check G-03, G-06)); defer Cess until confirmed; lock unit_price/gst_rate to DB products; round_off_amount = 0.00 default with opt-in shops.enable_round_off.
+Auth, Tokens & Sessions (D-15, D-19, D-20, D-26): Keep password_hash (Argon2id) on users; set 'password' provider_subject = user_id::text; add strict auth_verification_tokens purpose CHECK + composite (shop_id, staff_member_id) FK + revoked_at + partial unique active token index; isolate demo shop behind env flag; block PATCH activation of 'INVITED' staff; revoke sessions on deactivate/remove.
+Financial & Ledger Integrity (D-10, D-14 prep, D-22, D-24, D-28): Account-level payments (unallocated NEVER settles an order!) + conservation-of-money offset/refund formula (Sec. 2.6); single-TX idempotency (IN_PROGRESS -> COMPLETED inside business TX, Sec. 2.7); add 'opening_reconciliation' + 'reconciliation' + CHECKs to stock_movements; ON DELETE RESTRICT + append-only triggers on stock_movements, order_returns, order_return_items, customer_payments, supplier_payments + reverses_payment_id self-FK; split ADJUSTMENT -> ADJUSTMENT_DEBIT/ADJUSTMENT_CREDIT + reversal directions; keep Zod allowlists for legacy payment_method strings.
+API Compatibility, Combined Precision Bounds & Ops (D-17, D-25, D-29, D-30): Keep DECIMAL(14,2) for safe JS number transport across /api/* with mandatory combined decimal.js caps (<= ₹999,999,999.99 per line & invoice, max 200 lines, cumulative overflow check; Sec. 2.5); add supplier_purchases.status (ACTIVE/CANCELLED) and nullable ITC+UTGST columns (CA check G-10); make version optional on legacy PUT /api/products and prevent stale stock_quantity overwrites; retention: sessions 30d, auth_verification_tokens 7–30d, idempotency_keys 72h, business records soft-delete only (CA check G-07).
+
+Proposed Lean v1 Fresh-DDL Table Count (awaiting sign-off): 23 tables (24 − 3 [RBAC] + 1 [gst_state_codes] + 1 [return_refund_settlements]).
+
+10. Unresolved Migration-Only Blockers
+
+These items must be resolved before writing Phase 4 ETL scripts or scheduling production cutover, but do not block Phase 2 greenfield backend implementation:
+
+D-01 — Production Supabase Schema Dump & Health Audit: No supabase/, SQL DDL, or dump exists in the workspace. [UNKNOWN] Requires running pg_dump --schema-only --schema=public and the read-only SQL checks in DUKAANOS_SCHEMA_VERIFICATION.md Section 5.4 (extra tables/views/triggers/RPCs, physical column types, duplicate SKUs/barcodes/invoices/phones/emails, negative stocks/balances, orphan or cross-tenant customer_id, malformed items_json, invalid gstin, retired state codes 25/28).
+D-09 — auth.users Export & Password Hash Access: [UNKNOWN] Confirm whether privileged read-only export of Supabase auth.users / auth.identities (UUIDs, Google sub, bcrypt hashes) is possible/permitted, or whether cutover uses forced "Reset Password" emails + Google OAuth re-link.
+D-14 — Actual Historical stock_movements Drift Remediation: [UNKNOWN] Depends on D-01 output: decide whether legacy rows satisfy per-row algebra (enabling synthetic 'opening_reconciliation' rows) or contain corrupt per-row math (requiring legacy_stock_movements_archive quarantine + clean baseline rows).
+External Environment & Service Account Inventory (from ROLLBACK_GUIDE.md): Supabase project/DB credentials, Vercel env vars, domain DNS, Google OAuth Client ID/Secret & redirect URIs, transactional email provider (SMTP/Resend/SES — required for EMAIL_VERIFY, PASSWORD_RESET, STAFF_INVITE), and hosting platform decision.
+11. Phase 2 Implementation Plan
+
+Prerequisite: Formal completion of Section 12 (FINAL PRE-DDL SIGN-OFF), including updating NEW_BACKEND_DATABASE_DESIGN.md (or a frozen v2 addendum) with the signed-off deltas before generating Prisma DDL.
+
+Step 2.1 — Separate Backend Workspace & Git Tracking
+Scaffold a sibling directory (e.g., /home/antigravity/dukaanos-backend/ or backend/ — keep /home/antigravity/dukaanos untouched at 8c796bd).
+Update .gitignore so !**/prisma/migrations/**/*.sql is tracked while loose *.sql dumps stay ignored.
+Pin Node.js 22 LTS, TypeScript strict, Fastify, Prisma, Zod, decimal.js, Argon2 (@node-rs/argon2), and Vitest; add ESLint rule banning raw prisma.<tenantModel> outside repositories.
+Step 2.2 — Author Frozen Prisma Schema + Companion Custom SQL Migrations
+Implement the signed-off schema (23 tables under recommended defaults; update NEW_BACKEND_DATABASE_DESIGN.md to match prior to DDL freeze!).
+Companion SQL migration: PG 15+ column-list ON DELETE SET NULL (<col>) (never on immutable tables!), partial/functional unique indexes, algebraic/regex CHECKs (including utgst_*, tax_regime, idempotency_keys.state, auth_verification_tokens ownership), ON DELETE RESTRICT + append-only triggers on all 5 immutable tables (Sec. 2.8), and shops-locked last-OWNER trigger.
+Deterministic seed script: 10 units, gst_state_codes (36 active + 2 retired + 2 special flagged pending CA review), optional env-guarded dev demo shop.
+Step 2.3 — Build Core Infrastructure Modules (With Unit Tests)
+Env validation (Zod startup guard).
+withShopContext Prisma transaction wrapper (ready for RLS set_config('app.current_shop_id', $1, true)).
+decimal.js financial & GST/UTGST engine (computeOrderTotals, computeReturnTotals, assertValidUnitQty, combined ₹100 Cr limit guards from Sec. 2.5, tax_regime resolver from Sec. 2.10).
+Single-TX idempotency helper (Sec. 2.7: INSERT ... ON CONFLICT DO NOTHING, SHA-256 mismatch 409, response replay).
+Auth/session service (Argon2id, 15m JWT, refresh rotation + family reuse revocation, auth_verification_tokens consume flow, Google OAuth verification) + RBAC middleware (Sec. 2.11).
+Legacy-compatible DTO mappers (Sec. 5: unit, lowercase/Title Case enums, 15-key items_json, safe JS number decimals, purchase_price redaction for CASHIER).
+Step 2.4 — Implement Vertical Slices & Atomic Transactions (Parity First)
+Slice 1: Auth (/api/auth/*), Shop provisioning, Settings & Staff (/api/settings).
+Slice 2: Units, Products, Archive & Restore (/api/products, ?includeArchived=true, POST /api/products/:id/restore, low_stock_threshold=0, D-18, D-30).
+Slice 3: Stock Adjustments & History (/api/stock-movements — DECIMAL(12,3), ADJUSTMENT sequence, read-only 405).
+Slice 4: Customers & Payments (/api/customers — soft-delete, normalized phone, unallocated payment rule).
+Slice 5: POS Checkout, Orders, Cancel, Partial Returns & Refund Settlements (/api/orders, /api/orders/:id/returns, /api/orders/:id/refunds/settle, DELETE -> 405).
+Slice 6: Suppliers, Multi-Line Purchases & Payments (/api/suppliers — atomic restock, real payment_method, duplicate-bill 409, purchase_id status recalc).
+Slice 7: Dashboard & Reports (/api/dashboard, /api/reports — IST timezone SQL aggregates, net of order_returns, accurate cgst/sgst/utgst/igst, CSV formula-injection guard).
+Step 2.5 — Automated Verification Gate (Mandatory Before Phase 3 & Production Cutover)
+Cross-tenant isolation suite: Every endpoint tested as Shop B attempting reads, updates, archives, restores, and foreign IDs referencing Shop A (404/403, zero leakage).
+Full RBAC matrix suite: Every single route in Sec. 2.11 tested across OWNER, MANAGER, CASHIER (including purchase_price redaction check!), INVENTORY_CLERK, INVITED (including blocked PATCH activation!), and INACTIVE (revoked session check!).
+D-25 numeric boundary & overflow suite: Test qty × price = 999,999,998,900.00 (must 400, never 500!), 999,999.999 × 99,999,999.9999 (must 400!), 100.000 × 9,999,999.9999 (₹999,999,999.99: accept MRP, reject EXCLUSIVE + 18% GST -> 400!), 100.001 × 9,999,999.9999 (reject 400), 201 line items (reject 400), 0.001 × 0.1250, cumulative balance overflow (999,999,999,999.99 + 0.01 -> 409), round-off 1.01 (reject 400), and JSON number type check on legacy DTOs.
+GST / UTGST & state-code suite: 0.25% GST (0.125% split), odd-paisa split, intra-state (29 -> 29 = CGST+SGST), UT with legislature (01 -> 01, 07 -> 07, 34 -> 34 = CGST+SGST), UT without legislature (04 -> 04, 26 -> 26, 31 -> 31, 35 -> 35, 38 -> 38 = CGST+UTGST!), inter-UT (38 -> 01 = IGST!), retired codes 25/28 rejected on new writes, special 97/99 rejected for shop registration, SEZ_ZERO_RATED regime override test.
+Conservation-of-money & payment allocation suite: Execute Scenarios A, B (3-batch exact paisa), C, D, and G from Sec. 2.6 + walk-in return + unallocated payment leaving order.amount_paid untouched!
+Single-TX idempotency & concurrency suite: Parallel identical checkouts (one DB order, identical 201 replay w/ Idempotency-Replayed: true), concurrent mismatching payload (409), mid-TX rollback releases key for clean retry, post-72h-TTL entity UNIQUE returns 409, parallel last-stock checkouts (no oversell, duplicate-SKU line test), parallel sequences (gapless), parallel last-OWNER removal (one rejected), parallel refresh-token replay (family revoked), parallel partial returns exceeding qty (one rejected).
+Append-only trigger & refund lifecycle suite: Verify UPDATE/DELETE fails on all 5 immutable tables (and DELETE of referenced user/product fails with RESTRICT!), while return_refund_settlements transitions cleanly PENDING -> PROCESSING -> COMPLETED -> REVERSED alongside new REFUND_REVERSAL event rows!
+Archived product restore suite: Archive SKU -> POST same SKU/barcode returns 409 CONFLICT_ARCHIVED_PRODUCT (same shop only!) -> GET ?includeArchived=true shows it -> POST /:id/restore succeeds preserving stock_quantity/unit_code -> POST duplicate active returns CONFLICT_ACTIVE_PRODUCT.
+MANDATORY Production-Cutover Gate — PostgreSQL RLS: Before serving any live merchant data, apply RLS policies (app_runtime NOBYPASSRLS, FORCE ROW LEVEL SECURITY, fail-closed set_config('app.current_shop_id', $1, true)), prove unset context returns 0 rows, and re-run the entire cross-tenant isolation suite under app_runtime!
+Exit Criteria to Enter Phase 3 (Frontend Auth Adapter & Shadow Testing)
+Clean deploy from empty PostgreSQL 16+ (prisma migrate deploy), 100% of Step 2.5 suites green, OpenAPI spec generated from Fastify/Zod, zero unaddressed High/Critical issues.
+12. FINAL PRE-DDL SIGN-OFF
+
+Status: NOT YET SIGNED OFF. Do not generate Prisma schemas or migrations until every blocker item in 12.1 is explicitly confirmed (or overridden) by the project owner.
+
+12.1 Remaining Unresolved Decisions Requiring Explicit Owner Sign-Off
+Fresh-Backend v1 (Part A, zero Supabase access needed): Confirm or override recommended defaults in OPEN_DATABASE_DECISIONS.md for D-02, D-03, D-04, D-05, D-06, D-07, D-08, D-10, D-12, D-13, D-15, D-17, D-18, D-19–D-31 (key product choices to confirm explicitly: D-02 single vs multi-shop ownership, D-03 23-table static RBAC vs 26-table tenant-aware RBAC, D-04 g/ml/cm integer vs 3-decimal, D-10/D-22 account-offset vs customer_credits wallet vs payment_allocations, D-12 strict price lock, D-23 global SKU/barcode uniqueness + restore, D-26/Sec. 2.11 exact CASHIER/INVENTORY_CLERK/MANAGER permissions, D-29 nullable ITC columns).
+Migration-Only (Part B, Phase 4 only — do NOT block Phase 2): D-01 (production pg_dump + health SQL), D-09 (auth.users export vs password reset), D-14 execution strategy (depends on D-01).
+Deferred (Part C, confirm out-of-scope for v1): D-11 (WAC auto-costing), D-16 (multi-unit conversion).
+12.2 Schema Corrections Required Before Writing Prisma DDL (incorporate into NEW_BACKEND_DATABASE_DESIGN.md once signed off)
+Apply D-03 decision (−3 global RBAC tables if Option B, or tenant-aware roles surrogate PK + shop_id if Option A-Fixed).
+Add gst_state_codes table (+1) with active/UT-w-leg/UT-w/o-leg/retired/special metadata; replace state_code regexes on shops, customers, suppliers, orders with FKs.
+Add utgst_rate (DECIMAL(6,3)) / utgst_amount (DECIMAL(14,2)) and tax_regime to orders, order_items, order_returns, order_return_items (and optional supplier_purchases ITC cols); upgrade all GST split rate columns from DECIMAL(5,2) to DECIMAL(6,3).
+Add return_refund_settlements table (+1); remove mutable refund_status/refund_method from order_returns; add reverses_payment_id self-FK + 'PAYMENT_REVERSAL'|'REFUND_REVERSAL'|'ADJUSTMENT_DEBIT'|'ADJUSTMENT_CREDIT' to customer_payments & supplier_payments; add missing direction CHECK on supplier_payments; add return_id FK on customer_payments.
+Switch stock_movements (staff_user_id, product_id), supplier_purchase_items (purchase_id), order_returns, order_return_items, customer_payments, supplier_payments outgoing FKs to ON DELETE RESTRICT; add append-only BEFORE UPDATE OR DELETE triggers to all 5 immutable tables.
+Add lowercase 'opening_reconciliation' + 'reconciliation' + CHECKs to stock_movements.
+Fix auth_verification_tokens: composite (shop_id, staff_member_id) FK, purpose ownership CHECK, revoked_at, email = lower(email), expires_at > created_at, hex token_hash regex, partial unique active-token indexes.
+Fix cross-entity composite FKs: order_return_items -> (shop_id, return_id, order_id) & (shop_id, order_item_id, order_id); supplier_payments -> (shop_id, purchase_id, supplier_id); units(code) FK on order_items, supplier_purchase_items, stock_movements.
+Fix idempotency_keys: add state ('IN_PROGRESS'|'COMPLETED'), nullable status_code/response_body with consistency CHECK, updated_at.
+Add missing algebraic/regex/uniqueness CHECKs and indexes listed in Section 3 (users/staff_members simplified UNIQUE (email), shops/suppliers gstin & indexes, products sku check & drop allow_fractional_override, orders algebraic CHECKs + cancelled_at/cancelled_reason, supplier_purchases.status, document_sequences.doc_type, sessions checks + partial active index, auth_identities provider check & user_id::text).
+Fix DECIMAL(14,2) max typo (~₹99,999.99 Cr, not ~₹999 Cr), round_off_amount (DECIMAL(4,2) or bounded ±1.00), and enforce combined decimal.js caps (<= ₹999,999,999.99 per line & document, max 200 lines).
+12.3 Remaining Arithmetic & Accounting Assumptions [ASSUMPTION]
+DECIMAL(14,2) remains sufficient for cumulative balances (max ₹99,999.99 Cr, safe JS number transport) while ₹100 Cr per-invoice cap holds.
+Account-level cancellation offset (min(outstanding_balance, reversed_value)) automatically applies paid cash from a cancelled order against other open bills unless cashier triggers an explicit cash refund (Sec. 2.6 Scenario G).
+Rounding uses ROUND_HALF_UP half-away-from-zero (decimal.js mode ROUND_HALF_UP); odd-paisa split places extra ₹0.01 on CGST (verify G-02).
+Return batches compute proportionally with exact residual capping on the final batch (orig - prior_sum).
+purchase_price remains static/manual (D-11 deferred); gross profit reports estimate historical COGS from order_items.purchase_price snapshot.
+ROUND_HALF_UP on line_gross = unit_price × qty occurs at 2 decimals before tax/discount allocation (verify invoice-level vs line-level tax rounding against CA/GSTR-1).
+12.4 Mandatory CA / Tax-Professional Verification Items
+
+Schedule qualified Indian CA verification for G-01 through G-10 (Section 7) — minimum before live GST invoicing: G-01 (Rule 46 numbering & 16-char cap), G-02 (odd-paisa CGST/SGST/UTGST split), G-03 (UTGST 5 UTs w/o legislature, SEZ/export/RCM regimes, gst_state_codes 25/28/96/97/99 vs official GSTN/NIC masters), G-04 (Sec. 15(3) discounts), G-05 (Sec. 34 credit notes vs cancellation & Table 9B), G-06 (current slabs & Cess), G-07 (Sec. 36 retention), G-08 (Sec. 170 round-off), G-09 (HSN digits), G-10 (ITC/GSTR-2B, advances, refund/offset policy).
+
+12.5 Exact Phase 2 Entry Criteria
+
+Phase 2 coding (Step 2.1 onward) may start only when ALL four checks pass:
+
+Project owner explicitly approves (or specifies edits to) all Part A decisions (D-02–D-31) and confirms Part C deferrals in OPEN_DATABASE_DECISIONS.md.
+NEW_BACKEND_DATABASE_DESIGN.md (or a frozen v2 addendum) is updated to incorporate the 11 DDL corrections in Section 12.2 with matching table count (23 / 24 / 26).
+Production-cutover RLS gate (D-06: app_runtime NOBYPASSRLS + FORCE RLS + CI test run under app_runtime) and CA verification (G-01–G-10) are formally accepted as non-waivable pre-production milestones.
+Separate backend workspace target (e.g., /home/antigravity/dukaanos-backend/) and PostgreSQL 16+ dev/test environment are confirmed — leaving /home/antigravity/dukaanos baseline 8c796bd untouched until Phase 3.
+13. Inspection & Non-Modification Attestation
+Inspected:
+docs/NEW_BACKEND_DATABASE_DESIGN.md (458 lines, full file)
+docs/PHASE1_ARCHITECTURE_REVIEW.md & docs/OPEN_DATABASE_DECISIONS.md (full files)
+Targeted source checks in dukaanos at commit 8c796bd (all api/*.js route/method listings, src/types/index.ts, frontend enum/limit/DELETE/GST references).
+External official/reference verification (2026): NIC e-Way Bill State Code table (docs.ewaybillgst.gov.in/apidocs/state-code.html), UTGST Act 2017 applicability (5 UTs without legislature vs 3 UTs with legislature), retired GST codes 25 and 28, and special codes 97/99.
+Modified (Documentation Only):
+docs/PHASE1_ARCHITECTURE_REVIEW.md
+docs/OPEN_DATABASE_DECISIONS.md
+Explicitly Untouched:
+/home/antigravity/dukaanos (Git master at 8c796bd, clean working tree, zero code/config edits)
+docs/NEW_BACKEND_DATABASE_DESIGN.md (54,130 bytes, untouched)
+Zero Prisma schemas, zero migrations, zero database tables, zero backend code, zero production DB connections, zero env/deployment edits.
+
+DukaanOS — Open Database Architecture Decisions (Revised After Pre-DDL Correction Pass)
+
+Purpose: Authoritative register of every product, security, compliance, schema, API-compatibility, and migration decision needed to freeze the PostgreSQL/Prisma DDL for Phase 2 and plan Phase 4 production migration.
+Companion Documents:
+
+NEW_BACKEND_DATABASE_DESIGN.md (untouched baseline design under review until final sign-off)
+PHASE1_ARCHITECTURE_REVIEW.md (full review, Sections 2.5–2.11 corrections, table-by-table deltas, Phase 2 plan, and FINAL PRE-DDL SIGN-OFF)
+
+Status: REVIEW ONLY — Design Not Yet Signed Off or Implemented. No application code, Prisma schemas, migrations, database tables, or deployments have been modified. Local Git baseline 8c796bd remains untouched.
+
+Evidence & Status Legend
+[VERIFIED] — Confirmed directly from existing source code at commit 8c796bd, official reference docs checked during review, or Phase 1 docs.
+[PROPOSED] — Recommended engineering choice (awaiting owner sign-off — NOT yet approved).
+[ASSUMPTION] — Inferred behavior or legal/accounting assumption (verify with CA where flagged).
+[UNKNOWN] — Blocked on production DB access (pg_dump / health SQL) or external stakeholder input.
+Statuses: Proposed (Awaiting Sign-Off) · Migration Blocker (blocks Phase 4 ETL only, not fresh Phase 2) · Deferred (Post-v1).
+Decision Summary Index (D-01–D-31)
+Part A — Fresh-Backend v1 Decisions (Needed to Freeze Phase 2 DDL; Zero Supabase Access Required)
+ID	Topic	Priority	Status	CA Check?	Blocking
+D-02	Single-Shop vs Multi-Shop Ownership per User	High	Proposed (Awaiting Sign-Off)	—	Phase 2 (shops)
+D-03	RBAC: Enum + Static Matrix (Sec. 2.11) vs Tenant-Aware DB Tables	High	Proposed (Awaiting Sign-Off)	—	Phase 2 (23 vs 26 tables)
+D-04	Sub-Unit Decimal Rules (g, ml, cm) & Legacy dozen	High	Proposed (Awaiting Sign-Off)	—	Phase 2 (units seed)
+D-05	Invoice Numbering Period (Indian FY Apr–Mar vs Calendar Year)	High (GST)	Proposed (Awaiting Sign-Off)	Yes (G-01)	Phase 2 (document_sequences)
+D-06	Cross-Tenant Read Protection & Mandatory Cutover RLS Gate	High	Proposed (Awaiting Sign-Off)	—	Phase 2 / Prod Cutover Gate
+D-07	Partial Returns & Credit Notes in v1 vs Deferred	High	Proposed (Awaiting Sign-Off)	Yes (G-05)	Phase 2 (order_returns)
+D-08	GST Slabs, DECIMAL(6,3), UTGST, tax_regime & Cess	High	Proposed (Awaiting Sign-Off)	Yes (G-03, G-06)	Phase 2 (orders/items)
+D-10	Payment Allocations (FIFO) vs Account-Level Conservation (Sec. 2.6)	High	Proposed (Awaiting Sign-Off)	Yes (G-10)	Phase 2 (customer_payments)
+D-12	Cashier Price Override & Audit Trail at POS	High	Proposed (Awaiting Sign-Off)	—	Phase 2 (orders)
+D-13	Invoice Grand Total Round-Off	Low	Proposed (Awaiting Sign-Off)	Yes (G-08)	Phase 2 (orders/shops)
+D-15	Demo Account (demo@dukaanos.in) Strategy on New Backend	Medium	Proposed (Awaiting Sign-Off)	—	Phase 2 / Launch
+D-17	Operational & Statutory Retention / Cleanup Policies	Medium	Proposed (Awaiting Sign-Off)	Yes (G-07)	Phase 2 (Ops)
+D-18	products.unit_code Immutability After First Transaction	High	Proposed (Awaiting Sign-Off)	—	Phase 2 (Validation)
+D-19	auth_verification_tokens Purpose Ownership & Superseding	High	Proposed (Awaiting Sign-Off)	—	Phase 2 (Auth DDL)
+D-20	Single Source of Truth for Password Hash & provider_subject	High	Proposed (Awaiting Sign-Off)	—	Phase 2 (Auth DDL)
+D-21	Partial-Return orders.status & Net Revenue Reporting	High	Proposed (Awaiting Sign-Off)	Yes (G-05)	Phase 2 (Orders/Reports)
+D-22	Overpayments, Advances, Credits & Conservation Refunds (Sec. 2.6)	High	Proposed (Awaiting Sign-Off)	Yes (G-10)	Phase 2 (Ledgers)
+D-23	allow_fractional_override, Unique SKU/Barcode & Restore Workflow	High	Proposed (Awaiting Sign-Off)	—	Phase 2 (products)
+D-24	Single-Transaction idempotency_keys Reservation Model (Sec. 2.7)	High	Proposed (Awaiting Sign-Off)	—	Phase 2 (Middleware/DDL)
+D-25	DECIMAL Precision, Combined Limits (₹100 Cr) & JSON Contract (Sec. 2.5)	High	Proposed (Awaiting Sign-Off)	—	Phase 2 (DTOs/Validation)
+D-26	staff_members.status = 'INVITED' UI Guard & Session Revocation	High	Proposed (Awaiting Sign-Off)	—	Phase 2 (Settings/Auth)
+D-27	Immutable Ledgers vs Separate Mutable Refund Lifecycle (Sec. 2.8)	High	Proposed (Awaiting Sign-Off)	—	Phase 2 (return_refund_settlements)
+D-28	payment_method Allowlists, Debit/Credit & Reversal Directions	Medium	Proposed (Awaiting Sign-Off)	—	Phase 2 (Payments)
+D-29	supplier_purchases ITC/GST/UTGST Breakdown & Void Status	Medium	Proposed (Awaiting Sign-Off)	Yes (G-10)	Phase 2 (supplier_purchases)
+D-30	Legacy PUT /api/products Stock Overwrite & Optional version	High	Proposed (Awaiting Sign-Off)	—	Phase 2 (products)
+D-31	gst_state_codes Master (36 Active, Retired 25/28, Special 97/99)	High	Proposed (Awaiting Sign-Off)	Yes (G-03)	Phase 2 (shops/orders)
+Part B — Migration-Only Decisions / Blockers (Do NOT Block Fresh Phase 2 Backend Build)
+ID	Topic	Priority	Status	Blocking
+D-01	Production DB Schema Dump, Data Health & auth.users Export	Blocker	Open ([UNKNOWN])	Phase 4 (Migration ETL)
+D-09	Password Hash Migration vs Cutover Password Reset	Blocker	Open ([UNKNOWN])	Phase 4 (Cutover)
+D-14	Historical stock_movements Ledger Drift Remediation (schema prep 'opening_reconciliation' proposed in Part A — awaiting sign-off)	High	Open ([UNKNOWN])	Phase 4 (Migration ETL)
+Part C — Post-v1 Deferred Enhancements
+ID	Topic	Priority	Status
+D-11	Weighted-Average Costing vs Static products.purchase_price	Low	Deferred (Static in v1)
+D-16	Explicit Multi-Unit Conversion (product_unit_conversions)	Low	Deferred (Post-v1)
+
+(Note: Optional custom per-shop RBAC, bill-by-bill FIFO allocations, customer advances wallet, and full GSTR-2B ITC matching are also tracked as deferred alternatives under D-03, D-10, D-22, and D-29.)
+
+Part A: Fresh-Backend v1 Decisions (D-02–D-31)
+D-02 — Single-Shop vs Multi-Shop Ownership per User
+Context [VERIFIED]: api/_auth.js:27-31 queries shops.owner_user_id with .maybeSingle(), assuming 0..1 owned shop per user.
+Options:
+Option A (UNIQUE (owner_user_id)): 1 owned shop per user; users may still join other shops as staff_members later via a shop switcher.
+Option B (Multi-shop owner): Drop UNIQUE (owner_user_id); guard duplicate auto-provisioning via provisioning_key only + add explicit "Create Branch" UI/API.
+Recommended v1 Choice: Option A [PROPOSED].
+Trade-offs: Option A prevents accidental duplicate-shop races at the DB layer and matches current UX identically; however, a merchant wanting 2 separate branches under one login will later need a small migration dropping the UNIQUE index (trivial, non-destructive!).
+D-03 — RBAC: Enum + Static Matrix vs Tenant-Aware DB Tables
+Context & Contradiction Caught [VERIFIED]: NEW_BACKEND_DATABASE_DESIGN.md:155-157 defines roles with a global code PK and no shop_id. Therefore the earlier claim that Option A "supports future per-shop custom roles without schema churn" is false (creating a custom role per shop collides globally or leaks across tenants).
+Options:
+Option B (Static Matrix): PostgreSQL ENUM / CHECK for OWNER, MANAGER, CASHIER, INVENTORY_CLERK + versioned static TypeScript permission matrix in Fastify. Drops roles, permissions, and role_permissions (with +1 gst_state_codes and +1 return_refund_settlements -> 23 proposed v1 tables instead of 24!).
+Option A-Fixed (Tenant-Aware DB RBAC): roles(id SERIAL PK, shop_id INT NULL, code, is_system) + partial unique indexes + either cloning system roles per shop or trigger-enforced ownership (26 tables; see PHASE1_ARCHITECTURE_REVIEW.md Sec. 2.1).
+Recommended v1 Choice: Option B [PROPOSED — Awaiting Sign-Off] (unless per-shop custom roles are confirmed for v1).
+Trade-offs: Zero extra joins, compile-time type safety, simpler seeds/tests, and honest v1 scope. Downside: tweaking a role permission requires a backend code deploy, and custom roles later would require adding roles/role_permissions tables + migrating staff_members.role_code.
+Complete Proposed Permission Matrix: See PHASE1_ARCHITECTURE_REVIEW.md Sec. 2.11 covering every endpoint across OWNER, MANAGER, CASHIER (including purchase_price redaction), INVENTORY_CLERK, INVITED, and INACTIVE. Confirm any tweaks before Slice 1.
+D-04 — Sub-Unit Decimal Rules for g, ml, cm & Retaining dozen
+Context [VERIFIED]: Existing UI ProductFormModal.tsx:15 offers ['pcs', 'kg', 'ltr', 'pack', 'box', 'dozen', 'mtr'].
+Recommended v1 Choice [PROPOSED]:
+Retain dozen (max_decimals = 0) for migration parity.
+pcs, box, pack, dozen: strictly whole numbers (allows_fractional = false, max_decimals = 0).
+kg, ltr, mtr: fractional up to 3 decimals (allows_fractional = true, max_decimals = 3, step 0.001).
+g, ml, cm: whole numbers by default (allows_fractional = false, max_decimals = 0, e.g., 250 g, 500 ml, 150 cm).
+Trade-offs: Matches typical Indian kirana/retail workflows and prevents accidental inputs like 1.5 pcs or 250.333 ml. If specialty merchants (jewelry, spices, pharma) need sub-gram 0.001 g, flipping g's metadata to max_decimals = 3 is a non-destructive data update (since the column is already DECIMAL(12,3)!).
+D-05 — Invoice Numbering Period (Indian FY Apr–Mar vs Calendar Year) [CA Check: G-01]
+Context [VERIFIED]: Legacy api/orders.js:223-225 emits <PREFIX>-<YYYY>-<NNNN> (calendar year).
+Recommended v1 Choice [PROPOSED]:
+Add shops.fiscal_year_start_month = 4 and shops.invoice_period_mode VARCHAR(16) DEFAULT 'FISCAL_YEAR' ('FISCAL_YEAR' | 'CALENDAR_YEAR').
+Default new shops to Indian FY ('FISCAL_YEAR', e.g., INV/26-27/0001 or INV26270001 — validating total length ≤ 16 chars), and allow migrated shops to start on 'CALENDAR_YEAR' for mid-year continuity if desired.
+Trade-offs: Slightly more formatting logic in the sequence service, but avoids forcing mid-FY invoice series disruption on existing stores while supporting GST-aligned annual resets for new stores. Verify exact CGST Rule 46 format & 16-char cap with a CA (G-01).
+D-06 — Cross-Tenant Read Protection & Mandatory Cutover RLS Gate
+Context [VERIFIED]: Composite FKs (shop_id, parent_id) prevent cross-tenant writes only, NOT reads (see PHASE1_ARCHITECTURE_REVIEW.md Sec. 2.2).
+Recommended v1 Choice [PROPOSED — Awaiting Sign-Off]:
+Phase 2 Core (Option A+): Mandatory withShopContext(shopId, fn) repository wrapper (ESLint rule banning raw prisma.<tenantModel> outside repos) + composite FKs + automated CI cross-tenant read/write integration suite.
+Mandatory Production-Cutover Gate (Non-Optional!): Enable PostgreSQL RLS using a non-owner app_runtime role (NOBYPASSRLS) + FORCE ROW LEVEL SECURITY + fail-closed set_config('app.current_shop_id', $1, true) inside every transaction (pooler-safe for PgBouncer transaction mode), with narrow explicit handling for pre-tenant auth flows. Production cutover is blocked until the entire cross-tenant suite passes under app_runtime.
+Trade-offs: Staged sequencing lets vertical slices build cleanly first, while guaranteeing hard database-layer read/write isolation before handling any live merchant data.
+D-07 — Partial Returns & Credit Notes in v1 vs Deferred [CA Check: G-05]
+Context [VERIFIED]: Existing UI supports whole-order status flips (cancelled/returned), whereas order_returns + order_return_items preserve immutable invoices and enable fractional returns.
+Recommended v1 Choice: Include immutable order_returns and order_return_items (with composite order_id FK & CGST/SGST/UTGST/IGST breakdown) plus mutable return_refund_settlements (D-27) in v1 DDL immediately [PROPOSED — Awaiting Sign-Off], while preserving whole-order PUT /api/orders compatibility.
+Trade-offs: Three tables instead of two, slightly richer return math (residual batch capping), but avoids destructive rewrite post-launch and fixes net-revenue/GST accounting and immutability cleanly from Day 1. Verify Credit Note vs Cancellation rules with a CA (G-05).
+D-08 — GST Slabs, DECIMAL(6,3) Split Rates, UTGST, tax_regime & Cess [CA Check: G-03, G-06]
+Context [VERIFIED]:
+Original design used DECIMAL(5,2) on cgst_rate/sgst_rate/igst_rate, which cannot store 0.125% (half of 0.25%!).
+Comparing shop.state_code === place_of_supply_state_code is NOT sufficient to pick tax heads: 5 Union Territories without legislature (04, 26, 31, 35, 38) levy CGST + UTGST (NOT SGST!) under the UTGST Act 2017; SEZ same-state supplies/exports/RCM also override simple domestic logic!
+src/pages/Reports.tsx:37,257,393-395 assumes CGST+SGST only (totalTaxCollected / 2).
+Recommended v1 Choice [PROPOSED — Awaiting Sign-Off]:
+Widen gst_rate, cgst_rate, sgst_rate, utgst_rate, igst_rate to DECIMAL(6,3) with DB CHECK (BETWEEN 0 AND 100).
+Add utgst_rate / utgst_amount across orders, order_items, order_returns, order_return_items, optional supplier_purchases ITC cols, and additive utgst in /api/reports (Sec. 2.10A).
+Add explicit orders.tax_regime (INTRA_STATE | INTRA_UT | INTER_STATE | SEZ_ZERO_RATED | EXPORT | UNSPECIFIED_LEGACY) driven by gst_state_codes.territory_type (D-31) — never bare code equality!
+Defer Compensation Cess unless target merchants confirm selling Cess goods.
+Trade-offs: Avoids mislabeling UTGST as SGST on Union Territory tax invoices and avoids future ALTER TABLE churn; minor additive fields (utgst, igst) in /api/reports require small UI updates later when UT/inter-state shops onboard. Verify legal/rate details with a CA (G-03, G-06).
+D-10 — Payment Allocations (FIFO) vs Account-Level Conservation (Sec. 2.6) [CA Check: G-10]
+Context [VERIFIED]: Legacy POST /api/customers?action=payment and POST /api/suppliers?action=payment adjust account balances without closing individual unpaid invoices/bills.
+Recommended v1 Choice: Option A — Account-level balance (order_id/purchase_id/return_id optional) with strict conservation-of-money math [PROPOSED — Awaiting Sign-Off]. Defer *_payment_allocations junction tables to v1.1.
+Hard Rule: An unallocated account payment (order_id = NULL) NEVER alters any order's amount_paid or payment_status — never assume it settled a particular order!
+Exact Cancellation/Return Formula: balance_offset = min(cust.outstanding_balance, reversed_value); excess_refund_due = reversed_value - balance_offset (see verified Scenarios A, B, C, D, G in PHASE1_ARCHITECTURE_REVIEW.md Sec. 2.6).
+Trade-offs: Preserves legacy UX and prevents losing money (unlike naive unpaid_portion subtraction!). However, cancelling an order with an order-linked partial payment while another bill is unpaid automatically offsets that paid cash against the remaining bill unless the cashier explicitly chooses a cash refund (disclosed in Scenario G — confirm policy with business/CA!).
+D-12 — Cashier Price Override & Audit Trail at POS
+Context [VERIFIED]: Legacy api/orders.js:125-127 blindly trusts client-supplied unit_price and gst_rate (SEC-05).
+Recommended v1 Choice: Strictly lock unit_price and gst_rate to DB products for all roles in v1 [PROPOSED] (use existing per-line discount_pct and bill_discount for negotiated price reductions). Revisit audited OWNER/MANAGER-only unit_price override in v1.1 if merchants request it.
+Trade-offs: Eliminates price-tampering and GST-evasion bugs immediately with zero extra override columns/UI; merchants who bargain upward or quote custom MRP per invoice must use a discount/separate SKU until v1.1.
+D-13 — Invoice Grand Total Round-Off [CA Check: G-08]
+Context [VERIFIED]: Legacy bills preserve exact paise.
+Recommended v1 Choice: Exact paise default (round_off_amount = 0.00) + add shops.enable_round_off BOOLEAN NOT NULL DEFAULT false [PROPOSED]. Cap round_off_amount to [-1.00, 1.00] in Zod (or [-0.50, 0.50] when nearest-₹1 rounding is active).
+Trade-offs: Zero unexpected invoice shifts during migration while letting retail shops opt into nearest-₹1 rounding later. Verify CGST Act Sec. 170 round-off rules with a CA (G-08).
+D-15 — Demo Account (demo@dukaanos.in) Strategy on New Backend
+Context [VERIFIED]: src/pages/Login.tsx:16,30,41,299 hardcodes the demo email and password ([REDACTED]) in the client bundle.
+Recommended v1 Choice: Option B — Isolated sandbox demo shop [PROPOSED]: enable only via server env flag (DEMO_MODE_ENABLED), seed with realistic sample data, reset nightly via cron job, block destructive mutations (staff edits, settings/GSTIN changes, account deletion), and keep credentials out of production config when demo mode is off.
+Trade-offs: Preserves interactive product trials without polluting production multi-tenant security or letting anonymous visitors break the shared demo store.
+D-17 — Operational & Statutory Retention / Cleanup Policies [CA Check: G-07]
+Recommended v1 Choice [PROPOSED]:
+sessions: purge 30 days post-expiry/revocation (keeps enough history for security forensics).
+auth_verification_tokens: purge 7–30 days post-consumption/expiry/revocation.
+idempotency_keys: purge 72 hours after creation (safe because entity tables hold permanent partial UNIQUE (shop_id, idempotency_key) backup guards — see D-24).
+Business/GST/stock records (orders, order_items, order_returns, customer_payments, supplier_purchases, supplier_payments, stock_movements): never hard-delete; retain backups for statutory Indian GST/tax period (verify exact CGST Act Sec. 36 & Income Tax Act duration with a CA — G-07).
+Trade-offs: Small operational cleanup job keeps hot auth/idempotency tables compact while preserving immutable tax audit trails.
+D-18 — Changing products.unit_code After Transactions Exist
+Recommended v1 Choice: Strictly block unit_code edits (409 Conflict) once any order_items, supplier_purchase_items, or stock_movements row references the product [PROPOSED]. Direct users to archive the SKU and create a new SKU (until D-16 explicit unit conversions exist).
+Trade-offs: Prevents silently corrupting historical quantities and stock valuations (e.g., turning 50 pcs into 50 kg); minor friction if a user picks the wrong unit and saves opening stock before noticing (mitigate by allowing edit only when zero movements/items exist).
+Newly Added Fresh-Backend Decisions (D-19–D-31, Discovered in Phase 1 Review)
+D-19 — auth_verification_tokens Purpose Ownership & Superseding
+Context [VERIFIED]: NEW_BACKEND_DATABASE_DESIGN.md:148-152 leaves user_id, shop_id, and staff_member_id independently nullable with a non-composite staff_member_id FK and no revoked_at column.
+Recommended v1 Choice [PROPOSED]:
+Replace staff_member_id FK with composite (shop_id, staff_member_id) REFERENCES staff_members(shop_id, id) ON DELETE CASCADE.
+Add revoked_at TIMESTAMPTZ(3) NULL, CHECK (purpose IN (...)), CHECK (email = lower(email)), CHECK (expires_at > created_at), CHECK (token_hash ~ '^[0-9a-f]{64}$').
+Add purpose ownership CHECK: 'EMAIL_VERIFY'/'PASSWORD_RESET' require user_id NOT NULL, shop_id NULL, staff_member_id NULL; 'STAFF_INVITE' requires shop_id NOT NULL, staff_member_id NOT NULL (user_id allowed NULL until accept, or pre-linked if user exists).
+Revoke prior active tokens on resend and enforce partial unique indexes on WHERE consumed_at IS NULL AND revoked_at IS NULL; verify token.email === target.email on consume.
+Trade-offs: Slight extra SQL in migration; eliminates cross-tenant invite hijacking and unbounded active reset links.
+D-20 — Single Source of Truth for Password Hash & auth_identities.provider_subject
+Context [VERIFIED]: NEW_BACKEND_DATABASE_DESIGN.md:133,139 stores users.password_hash AND suggests 'password' provider_subject = normalized email (which drifts if email changes).
+Recommended v1 Choice [PROPOSED]: Keep users.password_hash as the single source of truth for local credentials; for 'password' rows in auth_identities, set provider_subject = user_id::text (immutable!). Use Google sub for 'google' rows, and add provider_email_verified BOOLEAN.
+Trade-offs: Simpler login queries (users lookup directly) and immune to email-change drift.
+D-21 — Partial-Return orders.status & Net Revenue Reporting [CA Check: G-05]
+Context [VERIFIED]: Proposed orders.status has no 'PARTIALLY_RETURNED'; existing Orders.tsx:27,149,299 only has 4 tabs (completed, pending, cancelled, returned). Summing immutable orders.grand_total after partial returns overstates revenue & GST.
+Recommended v1 Choice [PROPOSED]:
+Keep orders.status as 'COMPLETED' on partial returns until ALL lines are returned ('RETURNED'), while storing/deriving returned_amount (or adding an additive has_returns: boolean / returned_amount: number field on API responses).
+All dashboard/report revenue and GST summaries must subtract order_returns totals (net revenue, net taxable, net CGST/SGST/IGST).
+Trade-offs: Zero frontend breakage in Orders.tsx; future UI sprint can add a 'Partially Returned' badge without changing database enums.
+D-22 — Overpayments, Advances, Credits & Conservation Refunds (Sec. 2.6) [CA Check: G-10]
+Context [VERIFIED]: Proposed orders.amount_paid <= grand_total and customers.outstanding_balance >= 0 (Design L233, L248) reject advances and will crash cancellation/return TXs if outstanding_balance drops below reversed_value after an unallocated account payment!
+Options:
+Option 1 (No Wallet Table — Recommended): Keep outstanding_balance >= 0; reject overpayments (400); on cancel/return, balance_offset = min(bal, reversed_value) and excess_refund_due = reversed_value - balance_offset creates a return_refund_settlements obligation (paid out via customer_payments(direction='REFUND'); walk-in orders record cash/UPI payout directly on return_refund_settlements!).
+Option 2 (Store-Credit Wallet): Add a separate customer_credits table (+1 table -> 24 total) when merchants want to retain excess refund value as store credit for future invoices without cash payout.
+Recommended v1 Choice: Option 1 [PROPOSED — Awaiting Sign-Off] (see independently verified Scenarios A–D & G in PHASE1_ARCHITECTURE_REVIEW.md Sec. 2.6).
+Trade-offs: Zero lost/created money and zero GST-on-advances complexity in v1; store credit requires adding customer_credits if requested.
+D-23 — allow_fractional_override, Global Unique SKU/Barcode & Archived Product Restore
+Context [VERIFIED]: NEW_BACKEND_DATABASE_DESIGN.md:214 leaves allow_fractional_override ambiguous; global UNIQUE (shop_id, sku) and partial UNIQUE (shop_id, barcode) WHERE barcode <> '' permanently block re-adding an archived SKU/barcode unless restoration exists!
+Recommended v1 Choice [PROPOSED — Awaiting Sign-Off]:
+Remove allow_fractional_override from v1 (rely purely on units.max_decimals).
+Keep UNIQUE (shop_id, sku) and non-empty (shop_id, barcode) globally unique across active + archived rows, AND ship restoration in Phase 2 day one (PHASE1_ARCHITECTURE_REVIEW.md Sec. 2.9):
+Structured 409 Conflict (CONFLICT_ARCHIVED_PRODUCT vs CONFLICT_ACTIVE_PRODUCT, strictly shop-scoped!).
+GET /api/products?includeArchived=true (default false for legacy UI parity).
+POST /api/products/:id/restore inside TX (checks is_active = false, units.is_active = true, preserves stock_quantity and unit_code unchanged; allows optional metadata update).
+Trade-offs: Unambiguous SKU/barcode audit trails with zero dead-ends when re-introducing seasonal/archived goods; small Phase 3 UI toggle/prompt follow-up.
+D-24 — Single-Transaction idempotency_keys Reservation Model (Sec. 2.7)
+Context [VERIFIED]: NEW_BACKEND_DATABASE_DESIGN.md:198 declares status_code and response_body as NOT NULL with no state column, preventing insert-first concurrency locking.
+Recommended v1 Choice [PROPOSED — Awaiting Sign-Off]: One single PostgreSQL transaction containing reservation (INSERT ... ON CONFLICT DO NOTHING RETURNING id with state = 'IN_PROGRESS'), business writes, and completion (UPDATE ... SET state = 'COMPLETED', status_code, response_body).
+Concurrent duplicate: PostgreSQL blocks TX 2 on the unique index until TX 1 commits/rolls back; if TX 1 commits, TX 2 reads COMPLETED and replays exact cached response (Idempotency-Replayed: true); hash mismatch returns 409.
+Rollback / crash: PostgreSQL rolls back the uncommitted IN_PROGRESS row automatically — no stale-reservation reaper is needed (only add separate committed reservations + reaper if a future feature calls an external payment gateway outside the DB TX!).
+Post-72h TTL: Permanent entity UNIQUE (shop_id, idempotency_key) catches late retries (23505 -> 409 Conflict, never duplicate order or 500!).
+See PHASE1_ARCHITECTURE_REVIEW.md Sec. 2.7 for exact SQL & schema CHECK.
+Trade-offs: Simplest, race-free, crash-safe architecture for local DB transactions.
+D-25 — DECIMAL Precision, Combined Limits (₹100 Cr) & JSON Contract (Sec. 2.5)
+Context [VERIFIED]:
+Prior Design L334 understated DECIMAL(14,2) max (999,999,999,999.99 is ~₹99,999.99 Cr, not ~₹999 Cr).
+Prior review's independent Zod bounds (999,999.999 × 99,999,999.9999) reached ~10^14, exceeding DECIMAL(14,2) (and 1.28 × 10^14 with 28% GST exceeded DECIMAL(16,2)!).
+DECIMAL(14,2) scaled to paise fits Number.MAX_SAFE_INTEGER (9.007 × 10^15); DECIMAL(16,2) and (18,2) do NOT! Prisma serializes Decimal as JSON strings unless mapped.
+Recommended v1 Choice [PROPOSED — Awaiting Sign-Off]:
+Keep DECIMAL(14,2) for lines, totals, payments, and v1 cumulative balances (max ₹99,999.99 Cr).
+Run all intermediates in arbitrary-precision decimal.js, enforce per-field Zod caps (qty ≤ 999,999.999, unit_price ≤ 99,999,999.9999, max 200 lines), AND enforce mandatory combined caps: line_gross, line_total, subtotal, discount_amount, taxable_amount, tax_amount, grand_total, amount_paid ALL <= ₹999,999,999.99 (400 if exceeded!) + cumulative balance overflow check (409 if > ₹999,999,999,999.99).
+Convert safe-bounded Decimal values to JS number in legacy /api/* DTO mappers (switch to string JSON in /api/v2 if cumulative columns ever widen to DECIMAL(18,2)!).
+Full proof table & boundary checks: PHASE1_ARCHITECTURE_REVIEW.md Sec. 2.5.
+Trade-offs: Zero frontend breakage, mathematically impossible to overflow DECIMAL(14,2), and preserves exact paisa precision over JSON.
+D-26 — staff_members.status = 'INVITED' UI Compatibility & Session Revocation
+Context [VERIFIED]: src/pages/Settings.tsx:422,431 renders any status !== 'active' as a rose badge with an 'Activate' button.
+Recommended v1 Choice [PROPOSED — Awaiting Sign-Off]:
+Keep 'INVITED' in the DB (CHECK (status IN ('INVITED','ACTIVE','INACTIVE'))) for proper single-use token onboarding.
+Block PATCH /api/settings from flipping 'INVITED' -> 'ACTIVE' (409 Conflict: "Staff must accept their email invite first.").
+Always revoke sessions WHERE user_id = $u AND active_shop_id = $s (and lock shops FOR UPDATE for last-OWNER protection!) whenever a staff member is deactivated, demoted, or removed.
+Schedule a tiny Phase 3 badge polish ('invited' -> amber badge, hide 'Activate' button, show 'Resend Invite').
+Trade-offs: Secure invite enforcement immediately with zero crash in the legacy UI.
+D-27 — Immutable Ledgers vs Separate Mutable Refund Lifecycle (Sec. 2.8)
+Context [VERIFIED]:
+NEW_BACKEND_DATABASE_DESIGN.md:316,323 pairs ON DELETE SET NULL FKs on stock_movements with a BEFORE UPDATE OR DELETE trigger — deleting a referenced user/product triggers an internal UPDATE and crashes!
+Storing mutable refund_status (PENDING -> COMPLETED) directly on an append-only order_returns table would likewise fail on legitimate payout transitions!
+Recommended v1 Choice [PROPOSED — Awaiting Sign-Off]:
+5 strictly immutable tables (BEFORE UPDATE OR DELETE trigger + ON DELETE RESTRICT on all outgoing FKs): stock_movements, order_returns (drop mutable refund_method / no refund_status!), order_return_items, customer_payments, supplier_payments (plus supplier_purchase_items.purchase_id RESTRICT).
+1 separate mutable workflow table (return_refund_settlements, NO immutability trigger) tracking PENDING | PROCESSING | COMPLETED | FAILED | REVERSED | NOT_REQUIRED, refund_method, refund_amount_due, nullable settlement_payment_id, version, and updated_at.
+Corrections, bounced cheques, and failed bank refunds append new compensating event rows (REFUND_REVERSAL / PAYMENT_REVERSAL referencing reverses_payment_id self-FK on customer_payments/supplier_payments) — never edit or delete historical events!
+Full layer table: PHASE1_ARCHITECTURE_REVIEW.md Sec. 2.8.
+Trade-offs: +1 small table (23 total), eliminating all trigger-vs-lifecycle contradictions while delivering true tamper-proof financial audit trails.
+D-28 — payment_method Allowlists, Debit/Credit & Reversal Directions
+Context [VERIFIED]: Existing UI uses 'Cash', 'UPI', 'Card', 'Credit' (src/types/index.ts:67), 'Bank Transfer' (Orders.tsx:394, Customers.tsx:490), and 'NEFT/RTGS', 'Cheque' (Suppliers.tsx:706-709). Meanwhile customer_payments/supplier_payments have CHECK (amount > 0) and an ambiguous 'ADJUSTMENT' direction; supplier_payments omitted its direction CHECK!
+Recommended v1 Choice [PROPOSED — Awaiting Sign-Off]:
+Enforce per-endpoint Zod allowlists accepting those exact legacy display strings (and fix api/suppliers.js:121 hardcoded 'NEFT/RTGS').
+Standardize direction CHECK on both customer_payments and supplier_payments: 'PAYMENT' | 'REFUND' | 'OPENING_BALANCE' | 'ADJUSTMENT_DEBIT' | 'ADJUSTMENT_CREDIT' | 'PAYMENT_REVERSAL' | 'REFUND_REVERSAL' (paired with nullable reverses_payment_id self-FK!).
+Trade-offs: Preserves UI strings identically and makes balance recomputation SQL unambiguous.
+D-29 — supplier_purchases ITC/GST/UTGST Breakdown & Void Status [CA Check: G-10]
+Context [VERIFIED]: NEW_BACKEND_DATABASE_DESIGN.md:295,301 only stores subtotal_amount / tax_amount (no cgst/sgst/utgst/igst/hsn_code/tax_regime) and has no status to void an erroneously entered bill.
+Recommended v1 Choice [PROPOSED — Awaiting Sign-Off]:
+Add status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','CANCELLED')) (plus cancelled_at/cancelled_reason).
+Add nullable taxable_amount, cgst_amount, sgst_amount, utgst_amount, igst_amount, tax_regime, place_of_supply_state_code on supplier_purchases and nullable hsn_code on supplier_purchase_items now (unused/null until ITC tracking is requested), deferring full GSTR-2B reconciliation workflows to post-v1.
+Trade-offs: Zero burden on legacy quick-log bills while avoiding an ALTER TABLE later if merchants request ITC reports. Confirm ITC scope with a CA (G-10).
+D-30 — Legacy PUT /api/products Stock Overwrite & Optional version
+Context [VERIFIED]: ProductFormModal.tsx:361-373 sends stock_quantity on every product edit and does not send version. Overwriting stock_quantity can silently wipe concurrent POS sales!
+Recommended v1 Choice [PROPOSED]:
+Make version (expected_version) optional on PUT /api/products for legacy compatibility, returning version on every response (enforce 409 Conflict whenever provided and stale).
+For existing products (PUT /api/products), ignore stock_quantity if unchanged; if changed by the legacy form, compute delta inside a locked TX (stock_movements 'manual_adjustment') — never blind-overwrite with a stale snapshot! Longer-term (Phase 3 UI polish), remove editable stock_quantity from Edit Product modal and point to Adjust Stock.
+Trade-offs: Fixes lost-sale corruption without breaking legacy form submissions.
+D-31 — gst_state_codes Master (36 Active, Retired 25/28, Special 97/99) [CA Check: G-03]
+Context [VERIFIED]: src/pages/Settings.tsx:8-13 only includes 22 entries (21 states + Delhi; omits 7 states + 7 UTs). NEW_BACKEND_DATABASE_DESIGN.md:173 regex ^[0-9]{2}$ allows invalid codes ('00', retired '25'/'28', and uncontextualized '99').
+Official Context Ambiguity Caught [VERIFIED]: Official NIC e-Way Bill state-code table (docs.ewaybillgst.gov.in/apidocs/state-code.html) labels 99 = OTHER COUNTRY, whereas several GSTIN/OIDAR guides label 99 = CENTRE JURISDICTION (OIDAR). Do NOT hardcode an unverified single meaning!
+Recommended v1 Choice [PROPOSED — Awaiting Sign-Off]: Create reference table gst_state_codes (+1 table; FK from shops, customers, suppliers, orders; see PHASE1_ARCHITECTURE_REVIEW.md Sec. 2.10B):
+36 active States & UTs: 28 States (SGST) + 3 UTs w/ legislature (01 J&K, 07 Delhi, 34 Puducherry -> SGST) + 5 UTs w/o legislature (04 Chandigarh, 26 DNH&DD, 31 Lakshadweep, 35 A&N Islands, 38 Ladakh -> UTGST).
+2 historical retired codes (is_active = false, migration read-only): 25 (Daman & Diu pre-2020 merger), 28 (Undivided Andhra Pradesh pre-2014).
+Special codes (territory_type = 'SPECIAL', rejected for normal retail shop registration): 97 (Other Territory), 99 (context-flagged pending verification against GSTN GSTR-1, CBIC, NIC e-Invoice, and NIC e-Way Bill masters; also verify 96 Foreign Country!).
+Validate GSTIN mod-36 check digit AND gstin.slice(0,2) === state_code on new/updated records.
+Trade-offs: +1 tiny lookup table; eliminates wrong-state IGST/UTGST tax bugs and handles legacy retired codes cleanly during migration without polluting new registrations.
+Part B: Migration-Only Decisions / Blockers (Phase 4 ETL Only — Do NOT Block Fresh Phase 2)
+D-01 — Production DB Schema, Data Health & auth.users Export [UNKNOWN / Blocker]
+Context [VERIFIED]: Neither ZIP contains SQL migrations, supabase/ config, or production data.
+Questions to Resolve:
+Do any extra tables, views, triggers, RPCs, or columns exist in production beyond the 10 code-observed tables?
+Are there duplicate SKUs, barcodes, invoice numbers, phones, or cross-shop staff emails; negative stocks/balances; orphan or cross-tenant orders.customer_id rows; malformed items_json; or invalid gstin / retired state codes (25, 28)?
+What are the exact physical PostgreSQL column types (INTEGER vs BIGINT, NUMERIC vs DOUBLE PRECISION, JSONB vs JSON)?
+Action Needed: Run pg_dump --schema-only --schema=public and the read-only health audit SQL in DUKAANOS_SCHEMA_VERIFICATION.md Section 5.4.
+D-09 — Password Hash Migration vs Cutover Password Reset [UNKNOWN / Blocker]
+Context: Fresh backend uses Argon2id from Day 1. Supabase GoTrue stores legacy hashes (typically bcrypt $2a$/$2b$) in auth.users.
+Decision Needed: Confirm whether privileged read-only export of auth.users / auth.identities (UUIDs, Google sub, hashes) is available/permitted (enabling lazy bcrypt -> Argon2id upgrade on login), or whether cutover uses forced "Reset Password" emails + Google OAuth re-link.
+D-14 — Historical stock_movements Ledger Drift Remediation [UNKNOWN / Part B]
+Part A Schema Prep (Proposed — Awaiting Sign-Off): Add lowercase 'opening_reconciliation' to stock_movements.movement_type and 'reconciliation' to reference_type, enforced via DB CHECK constraints in fresh Phase 2 DDL (fixes contradiction with Design L317!).
+Part B ETL Remediation (Blocked on D-01):
+Option 1 (Preferred if per-row algebra passes): Preserve all legacy rows and insert one 'opening_reconciliation' row per drifted SKU (may be negative or positive, subject to previous_stock >= 0 AND new_stock >= 0), recording full variance report.
+Option 2 (Fallback if per-row algebra is corrupt): Archive raw legacy rows untouched in a read-only legacy_stock_movements_archive table (no algebraic CHECK) and seed clean 'opening_reconciliation' opening balance rows in stock_movements — without permanently weakening the live ledger CHECK.
+Part C: Post-v1 Deferred Enhancements
+D-11 — Weighted-Average Costing vs Static products.purchase_price
+Recommended v1 Default [PROPOSED — Awaiting Sign-Off]: Keep products.purchase_price manually updated (matches existing behavior). Defer automatic WAC / last-purchase-cost recalculation to post-v1 (prevents distorting gross-margin reports on uncosted/lump-sum wholesale bills).
+D-16 — Explicit Multi-Unit Conversion (product_unit_conversions)
+Recommended v1 Default [PROPOSED — Awaiting Sign-Off]: Strictly out of scope for v1. Zero silent conversions between units (e.g., box -> pcs, kg -> g). Future enhancement requires an explicit product_unit_conversions table (from_unit, to_unit, factor DECIMAL(18,6), approved_by) and explicit user selection.
+FINAL PRE-DDL SIGN-OFF
+
+Status: NOT YET SIGNED OFF. Recommended defaults are not marked approved. See full details in PHASE1_ARCHITECTURE_REVIEW.md Section 12.
+
+Remaining Unresolved Decisions:
+Part A (must sign off before Prisma DDL): D-02–D-08, D-10, D-12, D-13, D-15, D-17, D-18, D-19–D-31 (plus D-14 schema prep). Key explicit confirmations: D-03 (23-table static RBAC vs 26-table tenant-aware RBAC), D-10/D-22 (account-offset Option 1 vs customer_credits wallet Option 2 -> 24 tables vs payment_allocations), D-04 (g/ml/cm integer vs 3-decimal), D-23 (global SKU/barcode + restore workflow), D-26/Sec. 2.11 (exact role permissions).
+Part B (Phase 4 ETL blockers — do NOT block fresh Phase 2): D-01, D-09, D-14 remediation execution.
+Part C (confirm deferred): D-11, D-16.
+Schema Corrections Required Before Prisma DDL: All 11 items listed in PHASE1_ARCHITECTURE_REVIEW.md Sec. 12.2 (gst_state_codes, utgst_* + tax_regime, DECIMAL(6,3) rates, return_refund_settlements, immutable ON DELETE RESTRICT + triggers on 5 tables, 'opening_reconciliation', auth_verification_tokens ownership, cross-entity composite FKs, single-TX idempotency_keys.state, missing CHECKs/indexes, DECIMAL(14,2) typo + ₹100 Cr combined caps).
+Remaining Arithmetic / Accounting Assumptions [ASSUMPTION]: DECIMAL(14,2) cumulative cap (₹99,999.99 Cr), account-level cancel offset behavior (Scenario G), ROUND_HALF_UP at line level & CGST odd-paisa tie-break, residual batch rounding, static purchase_price COGS estimate.
+CA Verification Required: G-01–G-10 (PHASE1_ARCHITECTURE_REVIEW.md Sec. 7) — specifically including G-03 (UTGST 5 UTs w/o legislature, SEZ/export/RCM, official GSTN/NIC meanings of 96/97/99, retired 25/28) and G-10 (ITC/GSTR-2B, advances, refund offset policy).
+Exact Phase 2 Entry Criteria:
+ Explicit owner sign-off on all Part A decisions & Part C deferrals.
+ Update NEW_BACKEND_DATABASE_DESIGN.md (or frozen v2 addendum) with all 11 DDL corrections & matching table count (23 / 24 / 26).
+ Confirm mandatory production-cutover RLS gate (D-06: app_runtime NOBYPASSRLS + FORCE RLS) and CA review schedule (G-01–G-10).
+ Confirm separate backend workspace path + PostgreSQL 16+ dev/test DB (preserving /home/antigravity/dukaanos baseline 8c796bd untouched).
+ DukaanOS — Phase 1: Independent Backend Database Architecture Design
+
+Status: Design Only — No code, Prisma schema files, migrations, or database changes have been implemented.
+Baseline Reference: Local Git commit 8c796bd in dukaanos (untouched).
+Prior Audits Referenced: DUKAANOS_BACKEND_AUDIT.md, DUKAANOS_SCHEMA_VERIFICATION.md, docs/EXISTING_ARCHITECTURE.md, docs/ROLLBACK_GUIDE.md.
+Confirmed Stack: PostgreSQL 16+ · Node.js 22 LTS + TypeScript · Fastify · Prisma ORM · Zod · Fractional inventory (DECIMAL(12,3)) · Fixed-precision decimals for money/tax.
+
+Evidence Legend
+Tag	Meaning
+[VERIFIED]	Confirmed directly from the existing source code at baseline 8c796bd.
+[ASSUMPTION]	Inferred from app queries/TS types; not verified against the live Supabase PostgreSQL database.
+[PROPOSED]	Target architectural design decision for the new independently owned PostgreSQL database.
+[UNKNOWN]	Cannot be finalized without inspecting the production DB schema/data export (tracked in OPEN_DATABASE_DECISIONS.md).
+Table of Contents
+Compatibility Inventory — Existing 10 Entities
+Proposed Multi-Tenant PostgreSQL Architecture (24 Tables)
+Entity Relationship Diagram (Mermaid)
+Table Definitions, Keys, Constraints & Indexes
+4.1 Auth, Identity, Sessions & RBAC (users, auth_identities, sessions, auth_verification_tokens, roles, permissions, role_permissions)
+4.2 Tenancy, Sequencing & Idempotency (shops, staff_members, document_sequences, idempotency_keys)
+4.3 Units & Catalog (units, products)
+4.4 Customers, Orders, Returns & Payments (customers, orders, order_items, order_returns, order_return_items, customer_payments)
+4.5 Suppliers & Purchases (suppliers, supplier_purchases, supplier_purchase_items, supplier_payments)
+4.6 Immutable Stock Ledger (stock_movements)
+Decimal Precision & Monetary Rules
+Fractional Inventory & Unit Design
+Financial Integrity, GST/IGST & Transaction Patterns
+Security, Multi-Tenancy & Authorization Constraints
+Prisma ORM + Raw SQL Companion Implementation Notes
+Migration Compatibility & Entity Mapping
+1. Compatibility Inventory — Existing 10 Entities
+
+[ASSUMPTION] Warning: No SQL DDL, supabase/ directory, or production DB dump exists in the workspace. Existing tables below reflect code-observed expectations only ([VERIFIED] queries across api/*.js), not verified production DDL.
+
+Existing Table	Code-Observed Core Fields [VERIFIED]	Existing Relationships & Business Rules	Known Defects in Legacy Design
+shops	id, owner_user_id, owner_email, name, tagline, address, city, state, pincode, phone, email, gstin, invoice_prefix, invoice_footer, terms_and_conditions, show_gst_breakdown, upi_id (created_at in TS type only)	Tenant root; auto-provisioned on first login in _auth.js:72-115; gstin validated by 15-char regex in settings.js:44.	No updated_at, state_code, timezone, currency, or owner_user_id uniqueness proof; owner_email overwrite takeover risk; Settings.tsx omits 7 Indian states + 7 UTs.
+staff_members	id, shop_id, name, email, phone, role, status (created_at in TS type only)	Linked to auth.users solely by lowercased email + status='active' (_auth.js:55-59).	No user_id FK; role/status unvalidated on backend; RBAC never enforced server-side; Owner deletable via API; duplicate email across 2 shops breaks .maybeSingle().
+products	id, shop_id, name, sku, barcode, hsn_code, category, unit, purchase_price, selling_price, gst_rate, stock_quantity, low_stock_threshold, updated_at (created_at sort key)	selling_price stores MRP incl. GST (ProductFormModal.tsx:356-365); SKU uppercased; barcode unique if non-empty. UI offers ['pcs','kg','ltr','pack','box','dozen','mtr'] (ProductFormModal.tsx:15).	Integer-only stock_quantity conflicts with kg/ltr/mtr; low_stock_threshold=0 coerced to 10; hard deletes; Edit form resets concurrent stock changes; app-only SKU/barcode uniqueness race.
+orders	id, shop_id, invoice_number, customer_id, customer_name, customer_phone, status, payment_status, payment_method, subtotal, discount_amount, tax_amount, grand_total, amount_paid, notes, items_json (15 keys), created_at	invoice_number = <PREFIX>-<YYYY>-<NNNN> via COUNT(*)+1; proportional bill_discount allocation; customer_id nullable for walk-ins; cancel/return restores stock & adjusts customer ledger.	Non-atomic writes; COUNT(*) race; no pricing_mode, customer_gstin, place_of_supply, IGST, or updated_at; cross-tenant customer_id bug (orders.js:257,418-462); client overrides unit_price/gst_rate; duplicate SKU lines oversell; hard DELETE /api/orders corrupts ledger.
+customers	id, shop_id, name, phone, email, address, gstin, outstanding_balance, total_spent, created_at	Indian mobile normalized to +91XXXXXXXXXX; tracks Udhaar receivable balance and cumulative spend.	Missing updated_at, state_code, GSTIN regex; read-modify-write balance races; hard delete leaves orders.customer_id unresolved.
+customer_payments	id, shop_id, customer_id, order_id (nullable), amount, payment_method, reference_no, notes, payment_date	Inserted during checkout (order_id set), order balance payment (order_id set), and account payment (order_id omitted).	No direction (no refund ledger row on cancel/return); account payments don't reconcile open orders; deleted when customer deleted.
+suppliers	id, shop_id, name, contact_person, phone, email, address, gstin, category, outstanding_payable, total_purchased, created_at	Tracks vendor payables and cumulative purchases.	Phone unnormalized; GSTIN unvalidated; read-modify-write payable races; missing updated_at, state_code.
+supplier_purchases	id, shop_id, supplier_id, supplier_name, bill_number, items_summary, total_amount, amount_paid, payment_status, purchase_date, notes	Wholesale bill log; optional single-SKU restock (restock_product_id, restock_qty) used transiently at request time, not persisted.	Free-text summary only (no line items); no UNIQUE (shop_id, supplier_id, bill_number); never updated by later supplier payments; hardcoded initial 'NEFT/RTGS'.
+supplier_payments	id, shop_id, supplier_id, supplier_name, amount, payment_method, reference_no, notes, payment_date	Records vendor payouts; reduces suppliers.outstanding_payable.	No purchase_id FK; no direction for supplier refunds/debit notes; hard-deleted with supplier.
+stock_movements	id, shop_id, product_id (nullable), product_name, product_sku, movement_type (8 types), quantity_change, previous_stock, new_stock, reason, reference_type, reference_id, reference_number, notes, staff_user_id (nullable), staff_name, idempotency_key, created_at	Intended immutable audit trail (405 on PUT/PATCH/DELETE in stock-movements.js:280). Adjustment ref ADJ-YYYY-XXXX via COUNT(*).	Integer-only qty; no unit_code snapshot; strict: false silently swallows insert failures; immutability not proven at DB trigger level; idempotency_key check-then-update race & no payload hash check.
+2. Proposed Multi-Tenant PostgreSQL Architecture ([PROPOSED])
+
+The proposed schema uses 24 tables organized into 6 domains. All 10 legacy tables keep their names and numeric id PKs for low-risk migration compatibility.
+
+Tier	Tables	Purpose
+Core Legacy-Parity (10)	shops, staff_members, products, customers, orders, customer_payments, suppliers, supplier_purchases, supplier_payments, stock_movements	Direct 1:1 migration targets preserving existing integer PKs
+Required New Core (9)	users, auth_identities, sessions, auth_verification_tokens, units, document_sequences, idempotency_keys, order_items, supplier_purchase_items	Independent auth, fractional units, atomic sequences, request idempotency, normalized line items
+Structured RBAC (3)	roles, permissions, role_permissions	Server-enforced permissions (db-backed; simpler enum alternative noted in OPEN_DATABASE_DECISIONS.md)
+Partial-Return Support (2)	order_returns, order_return_items	Preserves immutable original invoices while supporting partial/fractional returns & GST credit notes
+
+Core Multi-Tenancy Rule: Every tenant-owned table includes shop_id INT NOT NULL and exposes UNIQUE (shop_id, id) on parent tables. Child tables declare composite foreign keys FOREIGN KEY (shop_id, <parent>_id) REFERENCES <parent>(shop_id, id) so cross-tenant references are physically impossible at the PostgreSQL layer. For nullable references (e.g., orders.customer_id), PostgreSQL 15+ column-list ON DELETE SET NULL (customer_id) clears only the child ID while keeping shop_id intact.
+
+3. Entity Relationship Diagram ([PROPOSED])
+4. Table Definitions, Keys, Constraints & Indexes ([PROPOSED])
+
+All timestamps use TIMESTAMPTZ(3) stored in UTC. All updated_at columns are maintained via Prisma @updatedAt + optional DB trigger.
+
+4.1 Auth, Identity, Sessions & RBAC
+users
+PK: id UUID DEFAULT gen_random_uuid() (preserves existing Supabase auth.users.id UUIDs on migration).
+Key Columns: email VARCHAR(255) NOT NULL, password_hash TEXT NULL (Argon2id; legacy bcrypt prefixed $2a$/$2b$ supported transiently if hashes are exported), full_name VARCHAR(160) NOT NULL, phone VARCHAR(20) NOT NULL DEFAULT '', email_verified_at TIMESTAMPTZ(3) NULL, is_active BOOLEAN NOT NULL DEFAULT true, created_at, updated_at.
+Constraints / Indexes: UNIQUE (lower(email)) (enforced via functional unique index + app lowercasing); CHECK (email = lower(email)).
+auth_identities
+PK: id UUID DEFAULT gen_random_uuid().
+FK: user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE.
+Key Columns: provider VARCHAR(32) NOT NULL ('password' | 'google'), provider_subject VARCHAR(255) NOT NULL (Google sub or normalized email), provider_email VARCHAR(255) NULL, last_used_at TIMESTAMPTZ(3) NULL, created_at.
+Constraints / Indexes: UNIQUE (provider, provider_subject), UNIQUE (user_id, provider), INDEX (user_id).
+sessions (Refresh-Token Rotation & Reuse Detection)
+PK: id UUID DEFAULT gen_random_uuid().
+FKs: user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE; active_shop_id INT NULL REFERENCES shops(id) ON DELETE SET NULL; replaced_by_id UUID NULL REFERENCES sessions(id) ON DELETE SET NULL.
+Key Columns: refresh_token_hash CHAR(64) NOT NULL (SHA-256 of opaque 256-bit token — raw token never stored), token_family_id UUID NOT NULL (if a revoked token in a family is replayed, revoke entire family), user_agent TEXT NULL, ip_address VARCHAR(64) NULL, expires_at TIMESTAMPTZ(3) NOT NULL, revoked_at TIMESTAMPTZ(3) NULL, revoked_reason VARCHAR(64) NULL, last_used_at TIMESTAMPTZ(3) NULL, created_at.
+Constraints / Indexes: UNIQUE (refresh_token_hash), INDEX (user_id, revoked_at), INDEX (token_family_id), INDEX (expires_at) (for cleanup job).
+auth_verification_tokens
+PK: id UUID DEFAULT gen_random_uuid().
+FKs: user_id UUID NULL REFERENCES users(id) ON DELETE CASCADE; shop_id INT NULL REFERENCES shops(id) ON DELETE CASCADE; staff_member_id INT NULL REFERENCES staff_members(id) ON DELETE CASCADE.
+Key Columns: email VARCHAR(255) NOT NULL, purpose VARCHAR(32) NOT NULL ('EMAIL_VERIFY' | 'PASSWORD_RESET' | 'STAFF_INVITE'), token_hash CHAR(64) NOT NULL, expires_at TIMESTAMPTZ(3) NOT NULL, consumed_at TIMESTAMPTZ(3) NULL, created_at.
+Constraints / Indexes: UNIQUE (token_hash), INDEX (email, purpose), INDEX (expires_at).
+roles, permissions, role_permissions
+roles: code VARCHAR(32) PK (OWNER, MANAGER, CASHIER, INVENTORY_CLERK), display_name VARCHAR(64) NOT NULL, description TEXT NOT NULL DEFAULT '', is_system BOOLEAN NOT NULL DEFAULT true, created_at.
+permissions: code VARCHAR(64) PK (e.g., dashboard:read, products:read, products:create, products:update, products:delete, products:read_cost, stock:read, stock:adjust, orders:read, orders:create, orders:pay, orders:cancel, orders:return, orders:override_price, customers:read, customers:write, customers:delete, customers:pay, suppliers:read, suppliers:write, suppliers:delete, suppliers:purchase, suppliers:pay, reports:read_sales, reports:read_profit, reports:read_gst, settings:read, settings:write, staff:read, staff:manage), module VARCHAR(32) NOT NULL, description TEXT NOT NULL.
+role_permissions: role_code FK -> roles(code) ON DELETE CASCADE, permission_code FK -> permissions(code) ON DELETE CASCADE, PRIMARY KEY (role_code, permission_code).
+4.2 Tenancy, Sequencing & Idempotency
+shops
+PK: id INT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY (preserves legacy IDs; advance sequence post-import).
+FK: owner_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT.
+Key Columns: owner_email VARCHAR(255) NOT NULL, name VARCHAR(200) NOT NULL, tagline VARCHAR(255) NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', city VARCHAR(100) NOT NULL DEFAULT '', state VARCHAR(100) NOT NULL DEFAULT 'Karnataka', state_code CHAR(2) NOT NULL DEFAULT '29' (official Indian GST state code '01'–'38'), pincode VARCHAR(10) NOT NULL DEFAULT '', phone VARCHAR(20) NOT NULL DEFAULT '', email VARCHAR(255) NOT NULL DEFAULT '', gstin VARCHAR(15) NOT NULL DEFAULT '', invoice_prefix VARCHAR(8) NOT NULL DEFAULT 'INV', invoice_footer TEXT NOT NULL DEFAULT 'Thank you for shopping with us! Visit again.', terms_and_conditions TEXT NOT NULL DEFAULT '', show_gst_breakdown BOOLEAN NOT NULL DEFAULT true, default_pricing_mode VARCHAR(16) NOT NULL DEFAULT 'MRP' ('MRP' | 'EXCLUSIVE'), fiscal_year_start_month SMALLINT NOT NULL DEFAULT 4 (April for India GST), upi_id VARCHAR(120) NOT NULL DEFAULT '', timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Kolkata', currency CHAR(3) NOT NULL DEFAULT 'INR', is_active BOOLEAN NOT NULL DEFAULT true, provisioning_key VARCHAR(128) NULL, created_at, updated_at.
+Constraints / Indexes:
+UNIQUE (provisioning_key) (partial WHERE provisioning_key IS NOT NULL — prevents duplicate shop creation on parallel retries)
+Optional UNIQUE (owner_user_id) only if business confirms 1 shop owned per user (see OPEN_DATABASE_DECISIONS.md D-02!)
+CHECK (gstin = '' OR gstin ~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$') (after legacy data check)
+CHECK (default_pricing_mode IN ('MRP', 'EXCLUSIVE'))
+CHECK (fiscal_year_start_month BETWEEN 1 AND 12)
+CHECK (state_code ~ '^[0-9]{2}$')
+INDEX (owner_user_id), INDEX (lower(owner_email)).
+staff_members (Unified Shop Memberships & Staff Directory)
+PK: id INT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY (preserves legacy IDs).
+FKs: shop_id INT NOT NULL REFERENCES shops(id) ON DELETE CASCADE; user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL; role_code VARCHAR(32) NOT NULL REFERENCES roles(code) ON DELETE RESTRICT.
+Key Columns: name VARCHAR(160) NOT NULL, email VARCHAR(255) NOT NULL, phone VARCHAR(20) NOT NULL DEFAULT '', status VARCHAR(16) NOT NULL DEFAULT 'INVITED' ('INVITED' | 'ACTIVE' | 'INACTIVE'), invited_at TIMESTAMPTZ(3) NULL, joined_at TIMESTAMPTZ(3) NULL, created_at, updated_at.
+Constraints / Indexes:
+UNIQUE (shop_id, id)
+UNIQUE (shop_id, lower(email)) (functional unique index)
+Partial UNIQUE (shop_id, user_id) WHERE user_id IS NOT NULL
+CHECK (email = lower(email))
+CHECK (status IN ('INVITED', 'ACTIVE', 'INACTIVE'))
+INDEX (user_id, status), INDEX (lower(email), status)
+Trigger / transactional guard: never allow demoting, deactivating, or deleting the last active OWNER of a shop.
+document_sequences
+PK: PRIMARY KEY (shop_id, doc_type, period_key).
+FK: shop_id INT NOT NULL REFERENCES shops(id) ON DELETE CASCADE.
+Key Columns: doc_type VARCHAR(24) NOT NULL ('INVOICE' | 'ADJUSTMENT' | 'CREDIT_NOTE'), period_key VARCHAR(16) NOT NULL (e.g. '2026' calendar year or 'FY26-27' — see D-05), last_value INT NOT NULL DEFAULT 0, updated_at.
+Constraint: CHECK (last_value >= 0).
+idempotency_keys
+PK: id BIGSERIAL PRIMARY KEY.
+FK: shop_id INT NOT NULL REFERENCES shops(id) ON DELETE CASCADE.
+Key Columns: endpoint VARCHAR(100) NOT NULL, method VARCHAR(10) NOT NULL, idempotency_key VARCHAR(128) NOT NULL, request_hash CHAR(64) NOT NULL (SHA-256 of canonical JSON payload — rejects mismatched payload reuse with 409!), status_code SMALLINT NOT NULL, response_body JSONB NOT NULL, created_at, expires_at TIMESTAMPTZ(3) NOT NULL.
+Constraints / Indexes: UNIQUE (shop_id, endpoint, method, idempotency_key), INDEX (expires_at).
+4.3 Units & Catalog
+units (Global Reference Table)
+PK: code VARCHAR(16) PRIMARY KEY.
+Key Columns: display_name VARCHAR(40) NOT NULL, dimension VARCHAR(16) NOT NULL ('COUNT' | 'MASS' | 'VOLUME' | 'LENGTH'), allows_fractional BOOLEAN NOT NULL, max_decimals SMALLINT NOT NULL (0 or 3), default_step DECIMAL(12,3) NOT NULL, is_active BOOLEAN NOT NULL DEFAULT true.
+Constraints: CHECK (max_decimals BETWEEN 0 AND 3), CHECK (default_step > 0), CHECK (allows_fractional OR max_decimals = 0).
+(Seed values documented in Section 6.)
+products
+PK: id INT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY.
+FKs: shop_id INT NOT NULL REFERENCES shops(id) ON DELETE CASCADE; unit_code VARCHAR(16) NOT NULL REFERENCES units(code) ON DELETE RESTRICT.
+Key Columns: name VARCHAR(200) NOT NULL, sku VARCHAR(64) NOT NULL, barcode VARCHAR(64) NOT NULL DEFAULT '', hsn_code VARCHAR(16) NOT NULL DEFAULT '', category VARCHAR(120) NOT NULL, purchase_price DECIMAL(14,4) NOT NULL (excl. GST cost per 1 unit_code), selling_price DECIMAL(14,4) NOT NULL (MRP incl. GST per 1 unit_code), gst_rate DECIMAL(5,2) NOT NULL DEFAULT 0, stock_quantity DECIMAL(12,3) NOT NULL DEFAULT 0, low_stock_threshold DECIMAL(12,3) NOT NULL DEFAULT 10, allow_fractional_override BOOLEAN NULL (optional per-product override, cannot exceed unit's max_decimals unless explicitly enabled), min_qty_step DECIMAL(12,3) NULL, is_active BOOLEAN NOT NULL DEFAULT true (soft delete), version INT NOT NULL DEFAULT 1 (optimistic locking), created_at, updated_at.
+Constraints / Indexes:
+UNIQUE (shop_id, id) (composite FK target)
+UNIQUE (shop_id, sku) (enforce uppercased SKU via CHECK (sku = upper(sku)))
+Partial UNIQUE (shop_id, barcode) WHERE barcode <> ''
+CHECK (purchase_price >= 0 AND selling_price >= 0)
+CHECK (gst_rate >= 0 AND gst_rate <= 100) (app restricts to valid slabs [0, 5, 12, 18, 28] — see D-08)
+CHECK (stock_quantity >= 0 AND low_stock_threshold >= 0)
+CHECK (min_qty_step IS NULL OR min_qty_step > 0)
+INDEX (shop_id, is_active, category), INDEX (shop_id, is_active, name), INDEX (shop_id, stock_quantity).
+4.4 Customers, Orders, Returns & Payments
+customers
+PK: id INT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY.
+FK: shop_id INT NOT NULL REFERENCES shops(id) ON DELETE CASCADE.
+Key Columns: name VARCHAR(200) NOT NULL, phone VARCHAR(20) NOT NULL, email VARCHAR(255) NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', state_code CHAR(2) NULL, gstin VARCHAR(15) NOT NULL DEFAULT '', outstanding_balance DECIMAL(14,2) NOT NULL DEFAULT 0, total_spent DECIMAL(14,2) NOT NULL DEFAULT 0, is_active BOOLEAN NOT NULL DEFAULT true, created_at, updated_at.
+Constraints / Indexes: UNIQUE (shop_id, id), CHECK (outstanding_balance >= 0 AND total_spent >= 0), CHECK (state_code IS NULL OR state_code ~ '^[0-9]{2}$'), INDEX (shop_id, phone), partial INDEX (shop_id, outstanding_balance) WHERE outstanding_balance > 0.
+orders
+PK: id INT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY.
+FKs:
+shop_id INT NOT NULL REFERENCES shops(id) ON DELETE CASCADE
+Composite PG 15+ FK: (shop_id, customer_id) REFERENCES customers(shop_id, id) ON DELETE SET NULL (customer_id)
+created_by_user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL
+Key Columns: invoice_number VARCHAR(48) NOT NULL, customer_id INT NULL, customer_name VARCHAR(200) NOT NULL DEFAULT 'Walk-in Customer', customer_phone VARCHAR(20) NOT NULL DEFAULT '', customer_gstin VARCHAR(15) NOT NULL DEFAULT '', customer_address TEXT NOT NULL DEFAULT '', place_of_supply_state_code CHAR(2) NULL, is_interstate BOOLEAN NOT NULL DEFAULT false, pricing_mode VARCHAR(16) NOT NULL DEFAULT 'MRP', status VARCHAR(16) NOT NULL DEFAULT 'COMPLETED', payment_status VARCHAR(16) NOT NULL DEFAULT 'PAID', payment_method VARCHAR(32) NOT NULL DEFAULT 'Cash', subtotal DECIMAL(14,2) NOT NULL, item_discount_total DECIMAL(14,2) NOT NULL DEFAULT 0, bill_discount_amount DECIMAL(14,2) NOT NULL DEFAULT 0, discount_amount DECIMAL(14,2) NOT NULL DEFAULT 0, taxable_amount DECIMAL(14,2) NOT NULL DEFAULT 0, cgst_amount DECIMAL(14,2) NOT NULL DEFAULT 0, sgst_amount DECIMAL(14,2) NOT NULL DEFAULT 0, igst_amount DECIMAL(14,2) NOT NULL DEFAULT 0, tax_amount DECIMAL(14,2) NOT NULL DEFAULT 0, round_off_amount DECIMAL(6,2) NOT NULL DEFAULT 0, grand_total DECIMAL(14,2) NOT NULL, amount_paid DECIMAL(14,2) NOT NULL DEFAULT 0, notes TEXT NOT NULL DEFAULT '', idempotency_key VARCHAR(128) NULL, version INT NOT NULL DEFAULT 1, created_at, updated_at.
+Constraints / Indexes:
+UNIQUE (shop_id, id), UNIQUE (shop_id, invoice_number)
+Partial UNIQUE (shop_id, idempotency_key) WHERE idempotency_key IS NOT NULL
+CHECK (pricing_mode IN ('MRP', 'EXCLUSIVE'))
+CHECK (status IN ('PENDING', 'COMPLETED', 'CANCELLED', 'RETURNED'))
+CHECK (payment_status IN ('PAID', 'PARTIAL', 'UNPAID', 'REFUNDED'))
+CHECK (subtotal >= 0 AND discount_amount >= 0 AND taxable_amount >= 0 AND tax_amount >= 0 AND grand_total >= 0 AND amount_paid >= 0 AND amount_paid <= grand_total)
+CHECK (cgst_amount + sgst_amount + igst_amount = tax_amount)
+CHECK ((is_interstate = true AND cgst_amount = 0 AND sgst_amount = 0) OR (is_interstate = false AND igst_amount = 0))
+INDEX (shop_id, created_at DESC), INDEX (shop_id, status, payment_status), INDEX (shop_id, customer_id).
+order_items
+PK: id BIGSERIAL PRIMARY KEY.
+FKs:
+(shop_id, order_id) REFERENCES orders(shop_id, id) ON DELETE CASCADE
+(shop_id, product_id) REFERENCES products(shop_id, id) ON DELETE SET NULL (product_id)
+Key Columns: shop_id INT NOT NULL, order_id INT NOT NULL, product_id INT NULL, line_number SMALLINT NOT NULL, Historical Snapshots: name VARCHAR(200) NOT NULL, sku VARCHAR(64) NOT NULL, hsn_code VARCHAR(16) NOT NULL DEFAULT '', unit_code VARCHAR(16) NOT NULL, unit_label VARCHAR(40) NOT NULL, pricing_mode VARCHAR(16) NOT NULL, qty DECIMAL(12,3) NOT NULL, returned_qty DECIMAL(12,3) NOT NULL DEFAULT 0, unit_price DECIMAL(14,4) NOT NULL, mrp DECIMAL(14,4) NOT NULL, purchase_price DECIMAL(14,4) NOT NULL, discount_pct DECIMAL(5,2) NOT NULL DEFAULT 0, line_discount_amount DECIMAL(14,2) NOT NULL DEFAULT 0, allocated_bill_discount DECIMAL(14,2) NOT NULL DEFAULT 0, gst_rate DECIMAL(5,2) NOT NULL DEFAULT 0, taxable_amount DECIMAL(14,2) NOT NULL, cgst_rate DECIMAL(5,2) NOT NULL DEFAULT 0, cgst_amount DECIMAL(14,2) NOT NULL DEFAULT 0, sgst_rate DECIMAL(5,2) NOT NULL DEFAULT 0, sgst_amount DECIMAL(14,2) NOT NULL DEFAULT 0, igst_rate DECIMAL(5,2) NOT NULL DEFAULT 0, igst_amount DECIMAL(14,2) NOT NULL DEFAULT 0, tax_amount DECIMAL(14,2) NOT NULL, line_total DECIMAL(14,2) NOT NULL.
+Constraints / Indexes:
+UNIQUE (shop_id, id), UNIQUE (shop_id, order_id, line_number)
+CHECK (qty > 0 AND returned_qty >= 0 AND returned_qty <= qty)
+CHECK (unit_price >= 0 AND mrp >= 0 AND purchase_price >= 0 AND discount_pct BETWEEN 0 AND 100 AND gst_rate BETWEEN 0 AND 100)
+CHECK (cgst_amount + sgst_amount + igst_amount = tax_amount)
+INDEX (shop_id, order_id), INDEX (shop_id, product_id), INDEX (shop_id, sku).
+order_returns & order_return_items (Supports Whole & Fractional Partial Returns)
+order_returns: id BIGSERIAL PK, shop_id INT NOT NULL, order_id INT NOT NULL, credit_note_number VARCHAR(48) NOT NULL, reason TEXT NOT NULL DEFAULT '', refund_amount DECIMAL(14,2) NOT NULL DEFAULT 0, refund_method VARCHAR(32) NULL, restock_items BOOLEAN NOT NULL DEFAULT true, created_by_user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL, idempotency_key VARCHAR(128) NULL, created_at.
+Composite FK (shop_id, order_id) REFERENCES orders(shop_id, id) ON DELETE RESTRICT; UNIQUE (shop_id, id); UNIQUE (shop_id, credit_note_number); partial UNIQUE (shop_id, idempotency_key) WHERE idempotency_key IS NOT NULL.
+order_return_items: id BIGSERIAL PK, shop_id INT NOT NULL, return_id BIGINT NOT NULL, order_item_id BIGINT NOT NULL, qty_returned DECIMAL(12,3) NOT NULL CHECK (qty_returned > 0), refund_taxable DECIMAL(14,2) NOT NULL, refund_tax DECIMAL(14,2) NOT NULL, refund_line_total DECIMAL(14,2) NOT NULL, restocked BOOLEAN NOT NULL DEFAULT true.
+Composite FKs (shop_id, return_id) -> order_returns(shop_id, id) CASCADE, (shop_id, order_item_id) -> order_items(shop_id, id) RESTRICT.
+customer_payments
+PK: id INT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY.
+FKs:
+shop_id INT NOT NULL REFERENCES shops(id) ON DELETE CASCADE
+(shop_id, customer_id) REFERENCES customers(shop_id, id) ON DELETE RESTRICT
+(shop_id, order_id) REFERENCES orders(shop_id, id) ON DELETE SET NULL (order_id)
+recorded_by_user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL
+Key Columns: customer_id INT NOT NULL, order_id INT NULL, direction VARCHAR(20) NOT NULL DEFAULT 'PAYMENT' ('PAYMENT' | 'REFUND' | 'OPENING_BALANCE' | 'ADJUSTMENT'), amount DECIMAL(14,2) NOT NULL, payment_method VARCHAR(32) NOT NULL DEFAULT 'UPI', reference_no VARCHAR(100) NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', idempotency_key VARCHAR(128) NULL, payment_date TIMESTAMPTZ(3) NOT NULL DEFAULT now(), created_at.
+Constraints / Indexes: CHECK (amount > 0), CHECK (direction IN ('PAYMENT', 'REFUND', 'OPENING_BALANCE', 'ADJUSTMENT')), partial UNIQUE (shop_id, idempotency_key) WHERE idempotency_key IS NOT NULL, INDEX (shop_id, payment_date DESC), INDEX (shop_id, customer_id), INDEX (shop_id, order_id).
+4.5 Suppliers & Purchases
+suppliers
+PK: id INT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY.
+FK: shop_id INT NOT NULL REFERENCES shops(id) ON DELETE CASCADE.
+Key Columns: name VARCHAR(200) NOT NULL, contact_person VARCHAR(160) NOT NULL DEFAULT '', phone VARCHAR(20) NOT NULL, email VARCHAR(255) NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', state_code CHAR(2) NULL, gstin VARCHAR(15) NOT NULL DEFAULT '', category VARCHAR(120) NOT NULL DEFAULT 'General Wholesale', outstanding_payable DECIMAL(14,2) NOT NULL DEFAULT 0, total_purchased DECIMAL(14,2) NOT NULL DEFAULT 0, is_active BOOLEAN NOT NULL DEFAULT true, created_at, updated_at.
+Constraints / Indexes: UNIQUE (shop_id, id), CHECK (outstanding_payable >= 0 AND total_purchased >= 0), INDEX (shop_id, is_active, name).
+supplier_purchases
+PK: id INT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY.
+FKs: (shop_id, supplier_id) REFERENCES suppliers(shop_id, id) ON DELETE RESTRICT; created_by_user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL.
+Key Columns: supplier_id INT NOT NULL, supplier_name VARCHAR(200) NOT NULL, bill_number VARCHAR(64) NOT NULL, items_summary TEXT NOT NULL, subtotal_amount DECIMAL(14,2) NULL, tax_amount DECIMAL(14,2) NULL, total_amount DECIMAL(14,2) NOT NULL, amount_paid DECIMAL(14,2) NOT NULL DEFAULT 0, payment_status VARCHAR(16) NOT NULL DEFAULT 'UNPAID', purchase_date TIMESTAMPTZ(3) NOT NULL DEFAULT now(), notes TEXT NOT NULL DEFAULT '', idempotency_key VARCHAR(128) NULL, created_at, updated_at.
+Constraints / Indexes: UNIQUE (shop_id, id), UNIQUE (shop_id, supplier_id, bill_number), CHECK (total_amount > 0 AND amount_paid >= 0 AND amount_paid <= total_amount), CHECK (payment_status IN ('PAID', 'PARTIAL', 'UNPAID')), partial UNIQUE (shop_id, idempotency_key) WHERE idempotency_key IS NOT NULL, INDEX (shop_id, purchase_date DESC), INDEX (shop_id, supplier_id).
+supplier_purchase_items
+PK: id BIGSERIAL PRIMARY KEY.
+FKs: (shop_id, purchase_id) REFERENCES supplier_purchases(shop_id, id) ON DELETE CASCADE; (shop_id, product_id) REFERENCES products(shop_id, id) ON DELETE SET NULL (product_id).
+Key Columns: shop_id INT NOT NULL, purchase_id INT NOT NULL, product_id INT NULL, product_name VARCHAR(200) NOT NULL, product_sku VARCHAR(64) NOT NULL DEFAULT '', unit_code VARCHAR(16) NOT NULL, quantity DECIMAL(12,3) NOT NULL, unit_cost DECIMAL(14,4) NULL, gst_rate DECIMAL(5,2) NULL, line_total DECIMAL(14,2) NULL.
+Constraints / Indexes: CHECK (quantity > 0), CHECK (unit_cost IS NULL OR unit_cost >= 0), INDEX (shop_id, purchase_id), INDEX (shop_id, product_id).
+supplier_payments
+PK: id INT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY.
+FKs: (shop_id, supplier_id) REFERENCES suppliers(shop_id, id) ON DELETE RESTRICT; (shop_id, purchase_id) REFERENCES supplier_purchases(shop_id, id) ON DELETE SET NULL (purchase_id); recorded_by_user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL.
+Key Columns: supplier_id INT NOT NULL, purchase_id INT NULL, supplier_name VARCHAR(200) NOT NULL, direction VARCHAR(20) NOT NULL DEFAULT 'PAYMENT' ('PAYMENT' | 'REFUND' | 'ADJUSTMENT'), amount DECIMAL(14,2) NOT NULL, payment_method VARCHAR(32) NOT NULL DEFAULT 'NEFT/RTGS', reference_no VARCHAR(100) NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', idempotency_key VARCHAR(128) NULL, payment_date TIMESTAMPTZ(3) NOT NULL DEFAULT now(), created_at.
+Constraints / Indexes: CHECK (amount > 0), partial UNIQUE (shop_id, idempotency_key) WHERE idempotency_key IS NOT NULL, INDEX (shop_id, payment_date DESC), INDEX (shop_id, supplier_id), INDEX (shop_id, purchase_id).
+4.6 Immutable Stock Ledger
+stock_movements
+PK: id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY (widened to BIGINT safely for high-volume retail history while preserving legacy integer IDs).
+FKs: shop_id INT NOT NULL REFERENCES shops(id) ON DELETE CASCADE; (shop_id, product_id) REFERENCES products(shop_id, id) ON DELETE SET NULL (product_id); staff_user_id UUID NULL REFERENCES users(id) ON DELETE SET NULL.
+Key Columns: product_id INT NULL, product_name VARCHAR(200) NOT NULL, product_sku VARCHAR(64) NOT NULL, unit_code VARCHAR(16) NOT NULL (snapshot — preserves exact unit meaning permanently!), movement_type VARCHAR(32) NOT NULL ('sale' | 'purchase' | 'customer_return' | 'cancellation_reversal' | 'damaged' | 'expired' | 'lost' | 'manual_adjustment'), quantity_change DECIMAL(12,3) NOT NULL, previous_stock DECIMAL(12,3) NOT NULL, new_stock DECIMAL(12,3) NOT NULL, reason VARCHAR(160) NOT NULL, reference_type VARCHAR(32) NULL ('invoice' | 'initial' | 'adjustment' | 'return' | 'cancellation' | 'purchase'), reference_id BIGINT NULL, reference_number VARCHAR(64) NULL, notes TEXT NOT NULL DEFAULT '', staff_user_id UUID NULL, staff_name VARCHAR(160) NOT NULL, idempotency_key VARCHAR(128) NULL, created_at TIMESTAMPTZ(3) NOT NULL DEFAULT now().
+Constraints / Triggers / Indexes:
+CHECK (quantity_change <> 0)
+CHECK (previous_stock >= 0 AND new_stock >= 0)
+Algebraic invariant: CHECK (new_stock = previous_stock + quantity_change)
+Partial UNIQUE (shop_id, idempotency_key) WHERE idempotency_key IS NOT NULL
+PostgreSQL Append-Only Trigger: BEFORE UPDATE OR DELETE ON stock_movements raises exception 'stock_movements is immutable'
+INDEX (shop_id, created_at DESC, id DESC), INDEX (shop_id, product_id, created_at DESC), INDEX (shop_id, movement_type, created_at DESC), INDEX (shop_id, reference_type, reference_id).
+5. Decimal Precision & Monetary Rules ([PROPOSED])
+Category	PostgreSQL Type	Max Value	Rationale
+Inventory & line quantities	DECIMAL(12,3)	999,999,999.999	Supports whole units (1.000 pcs) and fractional weights/volumes/lengths down to 0.001 (1 g on a kg SKU, 1 ml on an ltr SKU, 1 mm on an mtr SKU).
+Per-unit prices & costs (purchase_price, selling_price, unit_price, mrp, unit_cost)	DECIMAL(14,4)	9,999,999,999.9999	Prevents sub-paisa truncation when selling or stocking base units like g, ml, or cm (e.g., ₹0.1250 / g for ₹125.00 / kg).
+Totals, tax amounts, discounts, ledger balances	DECIMAL(14,2)	999,999,999,999.99	Exceeds ₹999 crore — safe for lifetime shop spend & multi-year ledgers. Rounded half-up (ROUND_HALF_UP) to 2 decimal places (₹0.01).
+GST / Discount percentages	DECIMAL(5,2)	100.00	Covers all standard Indian slabs (0.00, 5.00, 12.00, 18.00, 28.00) and fractional slabs if introduced.
+Invoice round-off	DECIMAL(6,2)	±999.99	Optional statutory ₹1 rounding delta (default 0.00 unless enabled).
+
+API Serialization Rule: Because JavaScript number loses precision on DECIMAL beyond 2⁵³ and Prisma returns Decimal objects (decimal.js), compute all math in decimal.js (never raw JS floats!), round strictly at line/invoice boundaries, and format consistently in API responses (preserving numeric JSON types where legacy UI calls Number(...) or .toFixed()).
+
+6. Fractional Inventory & Unit Design ([PROPOSED])
+6.1 Seeded units Reference Table
+code	display_name	dimension	allows_fractional	max_decimals	default_step	Notes
+pcs	Pieces	COUNT	false	0	1.000	Existing unit
+box	Boxes	COUNT	false	0	1.000	Existing unit
+pack	Packs	COUNT	false	0	1.000	Existing unit
+dozen	Dozen	COUNT	false	0	1.000	Present in legacy UI (ProductFormModal.tsx:15) — retained for compatibility
+kg	Kilograms	MASS	true	3	0.001	Existing unit; 0.500 kg = 500 g
+g	Grams	MASS	false (or true)	0 (or 3)	1.000	New unit — confirm in D-04 whether sub-gram decimals allowed
+ltr	Litres	VOLUME	true	3	0.001	Existing unit; 0.250 ltr = 250 ml
+ml	Millilitres	VOLUME	false (or true)	0 (or 3)	1.000	New unit — confirm in D-04
+mtr	Metres	LENGTH	true	3	0.001	Existing unit; 1.500 mtr = 150 cm
+cm	Centimetres	LENGTH	false (or true)	0 (or 3)	1.000	New unit — confirm in D-04
+6.2 Strict Unit Integrity Rules
+No Silent Unit Conversion: Every SKU has one canonical unit_code for stock, purchase, sale, pricing, adjustment, and return. You never silently convert 500 g into 0.500 kg unless a future explicit product_unit_conversions table (from_unit, to_unit, factor DECIMAL(18,6), approved_by) is built and selected by the user.
+Quantity Validation (Zod + Service Layer):
+Reject NaN, Infinity, <= 0, and string inputs with more decimal places than permitted by units.max_decimals (e.g., reject 1.5 pcs with HTTP 400, accept 1.250 kg).
+Enforce min_qty_step if configured on a product (e.g., 0.250 kg increments for pre-weighed bags).
+Prevent changing products.unit_code once stock_movements or order_items exist for that SKU (return 409 Conflict; force creating a new SKU or explicit conversion workflow).
+Unit Pricing: selling_price and purchase_price ALWAYS mean "price per 1.000 unit_code" (e.g., ₹80.0000 per 1 kg -> 0.750 kg = ₹60.00).
+Fractional Purchases, Sales, Adjustments & Returns:
+Sale (order_items): qty validated against unit_code, line_gross = ROUND_HALF_UP(unit_price * qty, 2).
+Purchase (supplier_purchase_items): quantity in product's unit_code; optional weighted-average cost update tracked later (never silently mutate historical order_items.purchase_price).
+Stock Adjustment (stock_movements): Replaces legacy parseInt check in stock-movements.js:176 with unit-aware DECIMAL(12,3) validation.
+Return (order_return_items): Enforces returned_qty + qty_returned <= order_item.qty using DECIMAL(12,3) arithmetic inside row-locked transaction; supports returning 0.500 kg of a 2.000 kg line item!
+Historical Snapshots: order_items stores unit_code + unit_label + unit_price + mrp + purchase_price; stock_movements stores unit_code + product_name + product_sku. Renaming a product or updating prices never alters historical invoices or stock ledgers.
+7. Financial Integrity, GST/IGST & Transaction Patterns ([PROPOSED])
+7.1 GST & IGST Calculation Engine
+Place of Supply Determination:
+Compare shops.state_code vs COALESCE(orders.place_of_supply_state_code, customers.state_code, shops.state_code).
+Intra-state (is_interstate = false): Split tax_amount into cgst_amount = ROUND_HALF_UP(tax / 2, 2) and sgst_amount = tax_amount - cgst_amount (guarantees cgst + sgst == tax even on odd-paisa totals like ₹0.05!). igst_amount = 0.
+Inter-state (is_interstate = true): igst_amount = tax_amount, cgst_amount = 0, sgst_amount = 0.
+Bill Discount Allocation (Zero-Drift Remainder Rule): Allocate bill_discount_amount proportionally using Decimal; assign exact residual ±₹0.01 to the line with the largest net amount so SUM(allocated_bill_discount) === bill_discount_amount.
+MRP Mode Fix: Always back-calculate base price from products.selling_price (MRP) when selling in EXCLUSIVE mode (fixing legacy POS.tsx double-taxation bug DAT-04).
+7.2 Atomic Transaction & Locking Requirements
+
+Every multi-table write runs inside prisma.$transaction(..., { isolationLevel: 'ReadCommitted' }):
+
+Workflow	Locking & Atomicity Sequence
+POS Checkout (POST /api/orders)	1. Check/reserve idempotency_keys (return cached response on matching hash, 409 on mismatch). 2. Aggregate requested qty by product_id (fixes DAT-03 duplicate-line oversell!). 3. Lock products sorted by id ASC (SELECT ... FOR UPDATE, prevents deadlocks). 4. Verify authoritative prices, gst_rate, unit precision, stock_quantity >= totalQty. 5. Verify customer_id exists in shop_id (else 404). 6. Atomically bump document_sequences (INSERT ... ON CONFLICT DO UPDATE SET last_value = last_value + 1 RETURNING last_value). 7. Insert orders + order_items. 8. Decrement products.stock_quantity (WHERE stock_quantity >= $qty) and insert stock_movements strictly inside TX. 9. Increment customers.total_spent / outstanding_balance atomically (+ grandTotal, + due) and insert customer_payments (direction='PAYMENT') if amount_paid > 0. 10. Save idempotency_keys response.
+Order Cancel / Return	1. Lock orders row FOR UPDATE; validate legal transition (`PENDING -> COMPLETED
+Order / Account Payment	Lock orders (if order-specific) and customers FOR UPDATE; validate 0 < amount <= remaining; insert customer_payments; update orders.amount_paid/payment_status and customers.outstanding_balance atomically.
+Stock Adjustment	Check idempotency_keys -> lock products FOR UPDATE -> validate unit precision & stock_quantity + delta >= 0 -> atomically bump document_sequences (ADJUSTMENT) -> update products.stock_quantity -> insert stock_movements strictly -> store idempotency_keys.
+Supplier Purchase / Payment	Lock suppliers (and any products sorted id ASC) FOR UPDATE -> insert supplier_purchases + supplier_purchase_items -> update suppliers.total_purchased / outstanding_payable -> insert supplier_payments if initial payment > 0 (using actual requested method, not hardcoded 'NEFT/RTGS') -> increment stock & insert stock_movements strictly.
+7.3 Balance & Invoice Integrity Rules
+Never hard-delete orders, customer_payments, supplier_purchases, or supplier_payments (use status/cancellation + is_active = false soft deletes on products, customers, suppliers).
+Periodic integrity check query verifies: customers.outstanding_balance == opening_balance + active_credit_sales - payments + refunds and stock_movements running totals match products.stock_quantity.
+8. Security, Multi-Tenancy & Authorization Constraints ([PROPOSED])
+Never Trust Client shop_id: shop_id is always derived from the server-verified JWT + active DB membership check (staff_members WHERE user_id = $sub AND shop_id = $jwtShopId AND status = 'ACTIVE'), never from req.body, req.query, or URL params.
+Verified Email Only for Linking: No account may claim a shop or accept a staff invite via unverified email matching. Staff invites use single-use SHA-256-hashed tokens in auth_verification_tokens.
+Database-Enforced Cross-Shop Isolation: Composite FKs (shop_id, parent_id) guarantee PostgreSQL rejects any accidental cross-tenant write even if an application query forgets a WHERE shop_id = ... clause. Optional defense-in-depth: PostgreSQL RLS using SET LOCAL app.current_shop_id inside Prisma transaction extensions (see D-06).
+Anti-Duplicate Shop Creation: Registration (POST /api/auth/register) creates users + shops + staff_members (OWNER) inside one atomic transaction with optional provisioning_key idempotency guard (and UNIQUE(owner_user_id) if D-02 picks single-shop ownership).
+Server-Enforced RBAC: Every Fastify route declares a required permission code verified against role_permissions (cached briefly in memory by role version). Last active OWNER cannot be demoted, deactivated, or deleted.
+Session Security: Short-lived JWT access tokens (15m) + opaque 256-bit refresh tokens stored as SHA-256 hashes in sessions with rotation & token-family reuse detection, delivered via HttpOnly; Secure; SameSite=Lax cookies.
+Secrets & Validation: Zod validates all inputs/env vars at startup; no NEXT_PUBLIC_* client leak; parameterized Prisma/SQL queries only; CSV formula-injection escaping (=, +, -, @).
+9. Prisma ORM + Raw SQL Companion Implementation Notes ([PROPOSED])
+
+Prisma manages standard tables, relations, enums, and type-safe CRUD cleanly, but does not natively express 5 PostgreSQL features required by this design. When implementation begins (Phase 2), include them in companion custom SQL migrations (prisma/migrations/*):
+
+Composite FK column-list ON DELETE SET NULL (<col>) (PostgreSQL 15+).
+Partial unique indexes (barcode <> '', idempotency_key IS NOT NULL, user_id IS NOT NULL, provisioning_key IS NOT NULL).
+Functional unique indexes (lower(email) on users and staff_members).
+CHECK constraints (algebraic new_stock = previous_stock + quantity_change, GST split invariants, non-negative prices/balances/stock, GSTIN regex).
+Triggers (stock_movements append-only immutability, last-active-OWNER protection).
+
+(Also remember to update .gitignore when migrations are created later so !backend/prisma/migrations/**/*.sql is tracked while loose *.sql dumps remain ignored.)
+
+10. Migration Compatibility & Entity Mapping ([PROPOSED / UNKNOWN where marked])
+10.1 Legacy-to-Target Mapping Table
+Existing Table	Target Table(s)	Required Transformations	Blocked / [UNKNOWN] Items
+auth.users (GoTrue)	users, auth_identities	Preserve exact UUIDs (id); copy email lowercased, email_confirmed_at -> email_verified_at, user_metadata.full_name/phone; create 'password' and/or 'google' auth_identities rows.	[UNKNOWN]: Export access to auth.users & auth.identities, bcrypt hash compatibility vs forced password reset.
+shops	shops	Preserve id; map state -> state_code (36 Indian states/UTs lookup; flag unmapped); default timezone='Asia/Kolkata', currency='INR', fiscal_year_start_month=4; set updated_at = COALESCE(created_at, now()).	[UNKNOWN]: Duplicate owner_user_id rows? Invalid legacy gstin values?
+staff_members	staff_members	Preserve id; map 'Owner'/'Manager'/'Cashier'/'Inventory Clerk' -> role_code uppercase; map 'active'/'inactive' -> 'ACTIVE'/'INACTIVE'; attach user_id where lowercased email matches verified users.	[UNKNOWN]: Emails active in 2+ shops? Unknown role/status strings?
+products	products	Preserve id; cast integer stock_quantity & low_stock_threshold -> DECIMAL(12,3); cast prices -> DECIMAL(14,4); map unit -> unit_code (pcs, kg, ltr, pack, box, dozen, mtr; flag unknowns).	[UNKNOWN]: Duplicate (shop_id, sku) or (shop_id, barcode)? Negative stock?
+customers	customers	Preserve id; cast balances -> DECIMAL(14,2); derive state_code from valid gstin prefix (first 2 digits) if present.	[UNKNOWN]: Duplicate phones, negative balances, unvalidated gstin values?
+orders	orders + order_items	Preserve orders.id; explode items_json JSONB into order_items rows (qty -> DECIMAL(12,3), unit_price/mrp/purchase_price -> DECIMAL(14,4), cgst/sgst = tax/2, is_interstate = false); infer orders.pricing_mode once from items_json[0].pricing_mode (fallback heuristic, flag ambiguous).	[UNKNOWN]: Orphan/cross-tenant customer_id? Malformed items_json? Duplicate invoice_number? Sum mismatches vs grand_total?
+customer_payments	customer_payments	Preserve id; set direction = 'PAYMENT'; cast amount -> DECIMAL(14,2).	[UNKNOWN]: Orphan customer_id or order_id? Zero/negative rows?
+suppliers	suppliers	Preserve id; preserve legacy unnormalized phone; derive state_code from valid gstin prefix; cast balances -> DECIMAL(14,2).	[UNKNOWN]: Negative payables?
+supplier_purchases	supplier_purchases (+ optional empty supplier_purchase_items)	Preserve id; cast amounts -> DECIMAL(14,2); uppercase payment_status. Legacy bills keep items_summary (no line items existed).	[UNKNOWN]: Duplicate (shop_id, supplier_id, bill_number)?
+supplier_payments	supplier_payments	Preserve id; purchase_id = NULL; direction = 'PAYMENT'; cast amount -> DECIMAL(14,2).	[UNKNOWN]: Orphan supplier_id?
+stock_movements	stock_movements	Preserve id (widened to BIGINT); cast quantities -> DECIMAL(12,3); backfill unit_code from joined products.unit (fallback 'pcs' if product deleted & log flagged rows!). Disable append-only trigger during bulk load, re-enable after.	[UNKNOWN]: Historical rows violating new_stock = previous_stock + quantity_change? Duplicate (shop_id, idempotency_key)?
+(Derived)	document_sequences	Seed last_value from MAX numeric suffix per (shop_id, doc_type, period_key) across orders.invoice_number and stock_movements.reference_number.	[UNKNOWN]: Custom historical invoice formats not ending in -NNNN.
+10.2 Post-Load Sequence & Reconciliation Gates
+Reset all PostgreSQL identity sequences (setval) to COALESCE(MAX(id), 1).
+Verify row-count parity per table (source pg_dump vs target).
+Verify financial parity per shop: SUM(orders.grand_total), SUM(orders.tax_amount), SUM(orders.amount_paid), SUM(customers.outstanding_balance), SUM(suppliers.outstanding_payable).
+Generate a variance report (do NOT silently mutate!) for historical stock ledger drift (SUM(stock_movements.quantity_change) vs products.stock_quantity) and order_items vs orders.grand_total rounding differences.
+Note legacy API compatibility: response DTOs project order_items back into items_json so the existing React UI works with zero redesign.
+10.3 Transformations That Cannot Be Finalized Yet
+Actual SQL extraction/casting scripts (depend on exact production column types from pg_dump --schema-only).
+Duplicate/orphan remediation rules (depend on running the read-only health audit SQL in DUKAANOS_SCHEMA_VERIFICATION.md Section 5.4).
+Password hash migration path (depends on Supabase auth.users export access).
+Open policy decisions recorded in OPEN_DATABASE_DECISIONS.md.
